@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://shivasharma12342012-commits.github.io/Saathi/sitemap.xml

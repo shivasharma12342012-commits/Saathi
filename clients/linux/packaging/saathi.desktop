@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Saathi
+Comment=Open-source computer-use agent: full screen by default, Private mode for one app
+Exec=saathi
+Icon=saathi
+Terminal=true
+Categories=Utility;

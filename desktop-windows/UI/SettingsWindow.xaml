@@ -1,0 +1,160 @@
+<Window x:Class="Saathi.Windows.UI.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Saathi Settings" Width="720" Height="540"
+        WindowStartupLocation="CenterScreen" Background="{DynamicResource ThemeSurface}">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="170"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Sidebar -->
+        <Border Grid.Column="0" Background="{DynamicResource ThemeSurfaceSunken}" BorderBrush="{DynamicResource ThemeHairline}" BorderThickness="0,0,1,0">
+            <StackPanel Margin="10,16">
+                <ListBox x:Name="NavList" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource ThemeInk}" SelectionChanged="OnPaneChanged">
+                    <ListBoxItem Content="General" Padding="10,7" FontSize="13"/>
+                    <ListBoxItem Content="Models" Padding="10,7" FontSize="13"/>
+                    <ListBoxItem Content="Voice" Padding="10,7" FontSize="13"/>
+                    <ListBoxItem Content="Safety" Padding="10,7" FontSize="13"/>
+                    <ListBoxItem Content="Shortcuts" Padding="10,7" FontSize="13"/>
+                    <ListBoxItem Content="Privacy" Padding="10,7" FontSize="13"/>
+                    <ListBoxItem Content="About" Padding="10,7" FontSize="13"/>
+                </ListBox>
+            </StackPanel>
+        </Border>
+
+        <!-- Detail -->
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="26,20,26,24">
+                <TextBlock x:Name="PaneHeading" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,16"/>
+
+                <!-- General -->
+                <StackPanel x:Name="PaneGeneral">
+                    <TextBlock Text="Input mode" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,6"/>
+                    <ComboBox x:Name="ModeCombo" Width="220" HorizontalAlignment="Left" Margin="0,0,0,14" SelectionChanged="OnModeChanged"/>
+                    <CheckBox x:Name="ShowBuddyCheck" Content="Show the on-screen buddy" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnGeneralChanged"/>
+                    <CheckBox x:Name="FollowCursorCheck" Content="Follow my cursor when idle" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnGeneralChanged"/>
+                    <CheckBox x:Name="DrawingOnCheck" Content="Let Saathi draw on my screen" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnGeneralChanged"/>
+                    <CheckBox x:Name="DrawingsVisibleCheck" Content="Let the model see its drawings (full screen only)" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,14" Click="OnGeneralChanged"/>
+                    <CheckBox x:Name="AutoStartCheck" Content="Start the brain automatically" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,16" Click="OnGeneralChanged"/>
+                    <Button Content="Run onboarding again" Click="OnRerunOnboarding" HorizontalAlignment="Left" Padding="14,6"
+                            Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeInk}" BorderThickness="0" Cursor="Hand"/>
+                </StackPanel>
+
+                <!-- Models -->
+                <StackPanel x:Name="PaneModels" Visibility="Collapsed">
+                    <TextBlock Text="Brain WebSocket URL" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <TextBox x:Name="BrainUrlBox" Height="30" FontFamily="Consolas" Background="{DynamicResource ThemeInputBg}" Foreground="{DynamicResource ThemeInk}" BorderBrush="{DynamicResource ThemeHairlineStrong}" Margin="0,0,0,14" LostFocus="OnBrainUrlBlur"/>
+                    <TextBlock Text="Provider &amp; model" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="SettingsProviderCombo" Grid.Column="0" Height="30" SelectionChanged="OnSettingsProviderChanged"/>
+                        <TextBox x:Name="SettingsModelBox" Grid.Column="2" Height="30" FontFamily="Consolas" Background="{DynamicResource ThemeInputBg}" Foreground="{DynamicResource ThemeInk}" BorderBrush="{DynamicResource ThemeHairlineStrong}" VerticalContentAlignment="Center" LostFocus="OnSettingsModelBlur"/>
+                    </Grid>
+                    <TextBlock Text="API keys (Windows Credential Manager)" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,8,0,6"/>
+                    <ComboBox x:Name="KeyAccountCombo" Width="240" HorizontalAlignment="Left" Margin="0,0,0,8" SelectionChanged="OnKeyAccountChanged"/>
+                    <TextBlock x:Name="KeySavedLabel" FontSize="12" Foreground="{DynamicResource ThemeLanded}" Margin="0,0,0,6"/>
+                    <StackPanel Orientation="Horizontal">
+                        <PasswordBox x:Name="SettingsKeyBox" Width="280" Height="30" VerticalContentAlignment="Center" Background="{DynamicResource ThemeInputBg}" Foreground="{DynamicResource ThemeInk}" BorderBrush="{DynamicResource ThemeHairlineStrong}"/>
+                        <Button Content="Save" Click="OnSaveSettingsKey" Padding="14,5" Margin="8,0,0,0"
+                                Background="{DynamicResource ThemeCanopy}" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Cursor="Hand"/>
+                        <Button Content="Delete" Click="OnDeleteSettingsKey" Padding="10,5" Margin="6,0,0,0"
+                                Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeCutaway}" BorderThickness="0" Cursor="Hand"/>
+                    </StackPanel>
+                    <TextBlock Text="Keys are stored only in Windows Credential Manager and passed to the local brain environment." FontSize="11.5" Foreground="{DynamicResource ThemeInk2}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                </StackPanel>
+
+                <!-- Voice -->
+                <StackPanel x:Name="PaneVoice" Visibility="Collapsed">
+                    <CheckBox x:Name="SettingsVoiceOn" Content="Speak replies aloud" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,10" Click="OnVoiceSettingsChanged"/>
+                    <TextBlock Text="Voice engine" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="VoiceEngineCombo" Width="220" HorizontalAlignment="Left" Margin="0,0,0,10" SelectionChanged="OnVoiceSettingsChanged"/>
+                    <TextBlock Text="Voice" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="VoiceNameCombo" Width="320" HorizontalAlignment="Left" Margin="0,0,0,10" SelectionChanged="OnVoiceSettingsChanged"/>
+                    <TextBlock Text="Speech speed" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <Slider x:Name="VoiceRateSlider" Minimum="0" Maximum="1" Width="240" HorizontalAlignment="Left" Margin="0,0,0,12" ValueChanged="OnVoiceRateChanged"/>
+                    <Button Content="Play test reply" Click="OnPlayTestReply" HorizontalAlignment="Left" Padding="14,6" Margin="0,0,0,16"
+                            Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeInk}" BorderThickness="0" Cursor="Hand"/>
+                    <TextBlock Text="Microphone" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="MicCombo" Width="320" HorizontalAlignment="Left" Margin="0,0,0,12" SelectionChanged="OnVoiceSettingsChanged"/>
+                    <TextBlock Text="Hearing model (speech-to-text)" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="SpeechModelCombo" Width="320" HorizontalAlignment="Left" Margin="0,0,0,8" SelectionChanged="OnVoiceSettingsChanged"/>
+                    <StackPanel x:Name="SttKeyPanel" Margin="0,0,0,12" Visibility="Collapsed">
+                        <TextBlock x:Name="SttKeyLabel" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk2}" Margin="0,0,0,4"/>
+                        <TextBlock x:Name="SttKeySavedLabel" FontSize="12" Margin="0,0,0,6"/>
+                        <StackPanel Orientation="Horizontal">
+                            <PasswordBox x:Name="SttKeyBox" Width="280" Height="30" VerticalContentAlignment="Center" Background="{DynamicResource ThemeInputBg}" Foreground="{DynamicResource ThemeInk}" BorderBrush="{DynamicResource ThemeHairlineStrong}"/>
+                            <Button Content="Save key" Click="OnSaveSttKey" Padding="14,5" Margin="8,0,0,0"
+                                    Background="{DynamicResource ThemeCanopy}" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Cursor="Hand"/>
+                        </StackPanel>
+                        <TextBlock Text="Stored in Windows Credential Manager and shared with the matching model provider." FontSize="11.5" Foreground="{DynamicResource ThemeInk2}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                    </StackPanel>
+                    <CheckBox x:Name="SettingsVoiceLocal" Content="Keep voice on this PC (local Whisper server on 127.0.0.1)" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnVoiceSettingsChanged"/>
+                    <TextBlock Text="Spoken language" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,4,0,4"/>
+                    <ComboBox x:Name="VoiceLangCombo" Width="220" HorizontalAlignment="Left" SelectionChanged="OnVoiceSettingsChanged"/>
+                </StackPanel>
+
+                <!-- Safety -->
+                <StackPanel x:Name="PaneSafety" Visibility="Collapsed">
+                    <CheckBox x:Name="ConfirmRiskyCheck" Content="Ask before sending, deleting, paying or entering a password" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,12" Click="OnSafetyChanged"/>
+                    <TextBlock Text="Confirmation countdown (seconds)" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <Slider x:Name="CountdownSlider" Minimum="1" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" Width="220" HorizontalAlignment="Left" ValueChanged="OnCountdownChanged"/>
+                    <TextBlock x:Name="CountdownLabel" FontSize="12" Foreground="{DynamicResource ThemeInk2}" Margin="0,2,0,14"/>
+                    <CheckBox x:Name="DriveConsentCheck" Content="Allow Drive mode (real mouse and keyboard via SendInput)" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,6" Click="OnSafetyChanged"/>
+                    <TextBlock Text="Esc twice stops everything immediately in every mode." FontSize="12" Foreground="{DynamicResource ThemeInk2}" Margin="0,0,0,14"/>
+                    <TextBlock Text="Pointer takeover tolerance" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="ToleranceCombo" Width="180" HorizontalAlignment="Left" SelectionChanged="OnSafetyChanged"/>
+                </StackPanel>
+
+                <!-- Shortcuts -->
+                <StackPanel x:Name="PaneShortcuts" Visibility="Collapsed">
+                    <TextBlock Text="Push-to-talk (hold from any app)" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                        <TextBox x:Name="TalkShortcutBox" Width="180" Height="30" IsReadOnly="True" Background="{DynamicResource ThemeInputBg}" Foreground="{DynamicResource ThemeInk}" BorderBrush="{DynamicResource ThemeHairlineStrong}" VerticalContentAlignment="Center" Padding="8,0"
+                                 PreviewKeyDown="OnRecordTalkShortcut"/>
+                        <Button Content="Reset (Ctrl+Space)" Click="OnResetTalkShortcut" Margin="8,0,0,0" Padding="10,5" Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeInk}" BorderThickness="0" Cursor="Hand"/>
+                    </StackPanel>
+                    <TextBlock Text="Open Saathi popover" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                        <TextBox x:Name="OpenShortcutBox" Width="180" Height="30" IsReadOnly="True" Background="{DynamicResource ThemeInputBg}" Foreground="{DynamicResource ThemeInk}" BorderBrush="{DynamicResource ThemeHairlineStrong}" VerticalContentAlignment="Center" Padding="8,0"
+                                 PreviewKeyDown="OnRecordOpenShortcut"/>
+                        <Button Content="Reset (Ctrl+Shift+Space)" Click="OnResetOpenShortcut" Margin="8,0,0,0" Padding="10,5" Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeInk}" BorderThickness="0" Cursor="Hand"/>
+                    </StackPanel>
+                    <TextBlock x:Name="ShortcutStatusText" FontSize="12" Foreground="{DynamicResource ThemeCutaway}" TextWrapping="Wrap"/>
+                    <TextBlock Text="Click a box above and press the key combination you want. Esc twice is always reserved for stopping." FontSize="12" Foreground="{DynamicResource ThemeInk2}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                </StackPanel>
+
+                <!-- Privacy -->
+                <StackPanel x:Name="PanePrivacy" Visibility="Collapsed">
+                    <TextBlock Text="Screen capture scope" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="CaptureScopeCombo" Width="260" HorizontalAlignment="Left" Margin="0,0,0,10" SelectionChanged="OnPrivacyChanged"/>
+                    <TextBlock Text="App to share in Private mode" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="PrivateAppCombo" Width="260" HorizontalAlignment="Left" Margin="0,0,0,12" SelectionChanged="OnPrivacyChanged"/>
+                    <CheckBox x:Name="MemoryCheck" Content="Keep local task memory (~/.saathi/memory.json)" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnPrivacyChanged"/>
+                    <CheckBox x:Name="AppNotesCheck" Content="Send per-app notes for the active/target app" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,12" Click="OnPrivacyChanged"/>
+                    <TextBlock x:Name="PrivacyIndicator" FontSize="12" Foreground="{DynamicResource ThemeInk2}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+                    <Button Content="Add note for app (CLI)" Click="OnOpenAppNotesFolder" HorizontalAlignment="Left" Padding="12,5" Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeInk}" BorderThickness="0" Cursor="Hand"/>
+                </StackPanel>
+
+                <!-- About -->
+                <StackPanel x:Name="PaneAbout" Visibility="Collapsed">
+                    <TextBlock Text="Saathi for Windows — v0.3.0" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,6"/>
+                    <TextBlock Text="Native Windows desktop port featuring system tray popover, onboarding, companion and draw overlay, UI Automation, Background &amp; Drive modes, push-to-talk, and Credential Manager secret storage."
+                               FontSize="12.5" Foreground="{DynamicResource ThemeInk2}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                        <Button Content="Copy diagnostic report" Click="OnCopyReport" Padding="14,7" Margin="0,0,8,0"
+                                Background="{DynamicResource ThemeCanopy}" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Cursor="Hand"/>
+                        <Button Content="Open brain log folder" Click="OnOpenLogs" Padding="14,7"
+                                Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeInk}" BorderThickness="0" Cursor="Hand"/>
+                    </StackPanel>
+                    <TextBlock x:Name="ReportStatus" FontSize="12" Foreground="{DynamicResource ThemeLanded}" TextWrapping="Wrap"/>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>

@@ -1,0 +1,25 @@
+<Window x:Class="Saathi.Windows.UI.DisclosureWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Before Saathi starts" Width="500" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize" Background="{DynamicResource ThemeSurface}">
+    <StackPanel Margin="28">
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+            <Path x:Name="LogoMark" Width="24" Height="24" Stretch="Uniform" Margin="0,0,10,0" VerticalAlignment="Center"/>
+            <TextBlock Text="Before Saathi starts" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" VerticalAlignment="Center"/>
+        </StackPanel>
+        <TextBlock x:Name="BodyText" FontSize="13.5" Foreground="{DynamicResource ThemeInk}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <TextBlock x:Name="NewLineText" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
+        <StackPanel x:Name="PrivateRow" Orientation="Horizontal" Margin="0,0,0,10" Visibility="Collapsed">
+            <TextBlock Text="App to share" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource ThemeInk2}"/>
+            <ComboBox x:Name="AppPicker" Width="220" SelectionChanged="OnAppSelected"/>
+        </StackPanel>
+        <TextBlock x:Name="HintText" FontSize="12" Foreground="{DynamicResource ThemeInk2}" TextWrapping="Wrap" Margin="0,0,0,18"/>
+        <StackPanel Orientation="Horizontal">
+            <Button x:Name="AcceptBtn" Content="I understand" Click="OnAccept" Padding="18,8" Margin="0,0,12,0"
+                    Background="{DynamicResource ThemeCanopy}" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Cursor="Hand"/>
+            <Button x:Name="TogglePrivateBtn" Content="Use Private mode instead" Click="OnTogglePrivate"
+                    Background="Transparent" BorderThickness="0" Foreground="{DynamicResource ThemeCanopy}" FontWeight="Medium" Cursor="Hand"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -1,0 +1,677 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Media.Imaging;
+using Saathi.Windows.Core;
+
+namespace Saathi.Windows.Platform;
+
+public sealed record ExecOutcome(bool Ok, string Via, string? Error = null, List<string>? Planned = null);
+
+/// <summary>
+/// Executes Saathi commands across all 4 modes:
+/// - DryRun: plans without posting anything.
+/// - Guide: allows only explain/point/draw/wait/done/say/note/task.
+/// - Background: UIA patterns + PostMessageW to bound target only (never moves cursor).
+/// - Drive: tagged SendInput (OUR_TAG) with 15ms per-char pacing, modifier guard,
+///   private-mode target enforcement, and held-key tracking + release.
+/// </summary>
+public sealed class InputExecutor
+{
+    public const int TypeGapMs = 15;
+
+    private readonly HashSet<string> _heldKeys = new(StringComparer.OrdinalIgnoreCase);
+    private string? _heldMouseButton;
+    private readonly UiAutomationBackend _ax;
+
+    public InputExecutor(UiAutomationBackend ax)
+    {
+        _ax = ax;
+    }
+
+    public List<string> HeldNames
+    {
+        get
+        {
+            var list = _heldKeys.ToList();
+            if (_heldMouseButton != null) list.Add($"mouse:{_heldMouseButton}");
+            return list;
+        }
+    }
+
+    public bool HasHeld => _heldKeys.Count > 0 || _heldMouseButton != null;
+
+    private static readonly Dictionary<string, ushort> VkMap = BuildVkMap();
+
+    private static Dictionary<string, ushort> BuildVkMap()
+    {
+        var m = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase);
+        for (char c = 'a'; c <= 'z'; c++) m[c.ToString()] = (ushort)char.ToUpperInvariant(c);
+        for (char c = '0'; c <= '9'; c++) m[c.ToString()] = (ushort)c;
+        m["="] = 0xBB; m["+"] = 0xBB; m["-"] = 0xBD; m["["] = 0xDB; m["]"] = 0xDD;
+        m["'"] = 0xDE; m[";"] = 0xBA; m["\\"] = 0xDC; m[","] = 0xBC; m["/"] = 0xBF;
+        m["."] = 0xBE; m["`"] = 0xC0;
+        m["return"] = 0x0D; m["tab"] = 0x09; m["space"] = 0x20;
+        m["delete"] = 0x08; m["escape"] = 0x1B; m["forwarddelete"] = 0x2E;
+        m["insert"] = 0x2D; m["home"] = 0x24; m["end"] = 0x23;
+        m["pageup"] = 0x21; m["pagedown"] = 0x22;
+        m["left"] = 0x25; m["up"] = 0x26; m["right"] = 0x27; m["down"] = 0x28;
+        m["capslock"] = 0x14;
+        for (int i = 1; i <= 12; i++) m[$"f{i}"] = (ushort)(0x6F + i);
+        m["volumeup"] = 0xAF; m["volumedown"] = 0xAE; m["mute"] = 0xAD;
+        m["cmd"] = 0x5B; m["shift"] = 0xA0; m["option"] = 0xA4; m["control"] = 0xA2;
+        m["rightcmd"] = 0x5C; m["rightshift"] = 0xA1; m["rightoption"] = 0xA5; m["rightcontrol"] = 0xA3;
+        return m;
+    }
+
+    private static readonly HashSet<ushort> ExtendedVks =
+        [0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x90, 0x2C, 0x91, 0x5B, 0x5C, 0xA3, 0xA5];
+
+    private static readonly ushort[] GuardedModifiers =
+        [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
+
+    public ExecOutcome Execute(
+        ParsedCommand cmd,
+        InputMode mode,
+        TargetBinding? target,
+        double[] region,
+        int frameW,
+        int frameH,
+        CommandImage? image,
+        bool driveConsent,
+        Func<bool> shouldAbort,
+        Func<long> userInputCount,
+        CancellationToken ct)
+    {
+        if (mode == InputMode.Guide && !cmd.IsGuideSafe)
+            return new ExecOutcome(false, "noop", "bad_command: guide mode never acts");
+
+        if (cmd is WaitCmd w)
+        {
+            var end = Environment.TickCount64 + w.Ms;
+            while (Environment.TickCount64 < end && !ct.IsCancellationRequested && !shouldAbort())
+                Thread.Sleep(Math.Min(20, (int)Math.Max(1, end - Environment.TickCount64)));
+            return new ExecOutcome(true, mode == InputMode.DryRun ? "dry-run" : "noop");
+        }
+
+        if (cmd is SayCmd or DoneCmd or NoteCmd or TaskAddCmd or TaskActivateCmd or TaskDoneCmd or InspectCmd)
+            return new ExecOutcome(true, mode == InputMode.DryRun ? "dry-run" : "noop");
+
+        if (cmd is PointAtCmd or PointElementCmd or DrawCmd or ClearInkCmd)
+            return new ExecOutcome(true, "overlay");
+
+        if (mode == InputMode.DryRun)
+            return new ExecOutcome(true, "dry-run", Planned: [DescribePlan(cmd, region, frameW, frameH)]);
+
+        if (cmd is OpenCmd openCmd)
+            return ExecuteOpen(openCmd.Target);
+
+        if (cmd is CopyRegionCmd)
+            return ExecuteCopy(image);
+
+        if (cmd is ReleaseKeyCmd rk && rk.Key == "all")
+        {
+            ReleaseAll();
+            return new ExecOutcome(true, mode == InputMode.Drive ? "hid-events" : "pid-events");
+        }
+
+        if (mode == InputMode.Drive)
+        {
+            if (!driveConsent)
+                return new ExecOutcome(false, "noop", "Drive mode requires consent in Settings > Safety.");
+            return ExecuteDrive(cmd, target, region, frameW, frameH, shouldAbort, userInputCount, ct);
+        }
+
+        if (mode == InputMode.Background)
+        {
+            if (target == null)
+                return new ExecOutcome(false, "noop", "no_target_app");
+            return ExecuteBackground(cmd, target, region, frameW, frameH);
+        }
+
+        return new ExecOutcome(false, "noop", "bad_command");
+    }
+
+    private static string DescribePlan(ParsedCommand cmd, double[] region, int frameW, int frameH)
+    {
+        (int sx, int sy) ToScreen(int fx, int fy) => (
+            (int)Math.Round(region[0] + (double)fx / Math.Max(1, frameW) * region[2]),
+            (int)Math.Round(region[1] + (double)fy / Math.Max(1, frameH) * region[3]));
+        return cmd switch
+        {
+            ClickCmd c => $"click {ToScreen(c.X, c.Y).sx} {ToScreen(c.X, c.Y).sy} {c.Button.ToString().ToLowerInvariant()} x{c.Count}",
+            DoubleCmd d => $"double {ToScreen(d.X, d.Y).sx} {ToScreen(d.X, d.Y).sy}",
+            MoveCmd m => $"mouse_move {ToScreen(m.X, m.Y).sx} {ToScreen(m.X, m.Y).sy}",
+            DragCmd dr => $"drag {ToScreen(dr.X1, dr.Y1).sx} {ToScreen(dr.X1, dr.Y1).sy} -> {ToScreen(dr.X2, dr.Y2).sx} {ToScreen(dr.X2, dr.Y2).sy}",
+            ScrollCmd sc => $"scroll {ToScreen(sc.X, sc.Y).sx} {ToScreen(sc.X, sc.Y).sy} {sc.Dx} {sc.Dy}",
+            TypeCmd t => $"type ({t.Text.Length} chars)",
+            PressCmd p => $"press {string.Join("+", p.Keys)}",
+            PressElementCmd pe => $"ax_press #{pe.N}",
+            TypeElementCmd te => $"ax_value #{te.N} ({te.Text.Length} chars)",
+            FocusElementCmd fe => $"ax_focus #{fe.N}",
+            _ => cmd.Verb
+        };
+    }
+
+    private ExecOutcome ExecuteBackground(ParsedCommand cmd, TargetBinding target, double[] region, int frameW, int frameH)
+    {
+        switch (cmd)
+        {
+            case PressElementCmd pe:
+                var pr = _ax.ActOnElement(pe.N, "press", null, target, background: true);
+                return pr.Ok ? new ExecOutcome(true, pr.Via ?? "ax-press") : new ExecOutcome(false, "noop", pr.Error);
+
+            case TypeElementCmd te:
+                var tr = _ax.ActOnElement(te.N, "type", te.Text, target, background: true);
+                return tr.Ok ? new ExecOutcome(true, tr.Via ?? "ax-value") : new ExecOutcome(false, "noop", tr.Error);
+
+            case FocusElementCmd fe:
+                var fr = _ax.ActOnElement(fe.N, "focus", null, target, background: true);
+                return fr.Ok ? new ExecOutcome(true, fr.Via ?? "ax-focus") : new ExecOutcome(false, "noop", fr.Error);
+
+            case ClickCmd c:
+                return PostClicks(ToScreen(c.X, c.Y, region, frameW, frameH), c.Button, c.Count, target);
+
+            case DoubleCmd d:
+                return PostClicks(ToScreen(d.X, d.Y, region, frameW, frameH), MouseButton.Left, 2, target);
+
+            case ScrollCmd sc:
+                var sp = ToScreen(sc.X, sc.Y, region, frameW, frameH);
+                var sh = Win32.WindowFromPoint(new Win32.POINT { X = sp.X, Y = sp.Y });
+                if (!WindowList.IsOwnedBy(sh, target)) return new ExecOutcome(false, "noop", "off_target_window");
+                nint lp = Win32.MakePointLParam(sp.X, sp.Y);
+                if (sc.Dy != 0)
+                    Win32.PostMessageW(sh, Win32.WM_MOUSEWHEEL, (nuint)(((ushort)(short)(sc.Dy * Win32.WHEEL_DELTA)) << 16), lp);
+                if (sc.Dx != 0)
+                    Win32.PostMessageW(sh, Win32.WM_MOUSEHWHEEL, (nuint)(((ushort)(short)(-sc.Dx * Win32.WHEEL_DELTA)) << 16), lp);
+                return new ExecOutcome(true, "pid-events");
+
+            case TypeCmd t:
+                var targetHwnd = FindTargetFocusWindow(target);
+                if (targetHwnd == IntPtr.Zero) return new ExecOutcome(false, "noop", "off_target_window");
+                foreach (char ch in t.Text.Replace("\r\n", "\n"))
+                {
+                    if (ch == '\n') PostKey(targetHwnd, 0x0D);
+                    else if (ch == '\t') PostKey(targetHwnd, 0x09);
+                    else Win32.PostMessageW(targetHwnd, Win32.WM_CHAR, ch, 1);
+                }
+                return new ExecOutcome(true, "pid-events");
+
+            case PressCmd p:
+                if (p.Keys.Length > 1)
+                    return new ExecOutcome(false, "noop", "background_focus: shortcuts with modifiers need Drive mode");
+                if (!VkMap.TryGetValue(p.Keys[0], out var vk))
+                    return new ExecOutcome(false, "noop", $"bad_command: unavailable key {p.Keys[0]}");
+                var kh = FindTargetFocusWindow(target);
+                if (kh == IntPtr.Zero) return new ExecOutcome(false, "noop", "off_target_window");
+                PostKey(kh, vk);
+                return new ExecOutcome(true, "pid-events");
+
+            case MoveCmd:
+                return new ExecOutcome(true, "noop");
+
+            default:
+                return new ExecOutcome(false, "noop", "background_focus: this command needs Drive mode");
+        }
+    }
+
+    private static ExecOutcome PostClicks((int X, int Y) screen, MouseButton btn, int count, TargetBinding target)
+    {
+        var pt = new Win32.POINT { X = screen.X, Y = screen.Y };
+        var h = Win32.WindowFromPoint(pt);
+        if (!WindowList.IsOwnedBy(h, target))
+            return new ExecOutcome(false, "noop", "off_target_window");
+        Win32.ScreenToClient(h, ref pt);
+        nint lparam = Win32.MakePointLParam(pt.X, pt.Y);
+        var (down, up, wdown) = btn switch
+        {
+            MouseButton.Right => (Win32.WM_RBUTTONDOWN, Win32.WM_RBUTTONUP, Win32.MK_RBUTTON),
+            MouseButton.Middle => (Win32.WM_MBUTTONDOWN, Win32.WM_MBUTTONUP, Win32.MK_MBUTTON),
+            _ => (Win32.WM_LBUTTONDOWN, Win32.WM_LBUTTONUP, Win32.MK_LBUTTON)
+        };
+        for (int i = 0; i < count; i++)
+        {
+            if (i == 1 && btn == MouseButton.Left)
+            {
+                Win32.PostMessageW(h, Win32.WM_LBUTTONDBLCLK, wdown, lparam);
+                Win32.PostMessageW(h, up, 0, lparam);
+            }
+            else
+            {
+                Win32.PostMessageW(h, down, wdown, lparam);
+                Win32.PostMessageW(h, up, 0, lparam);
+            }
+            if (i + 1 < count) Thread.Sleep(40);
+        }
+        return new ExecOutcome(true, "pid-events");
+    }
+
+    private static IntPtr FindTargetFocusWindow(TargetBinding target)
+    {
+        var windows = WindowList.WindowsForTarget(target);
+        if (windows.Count == 0) return IntPtr.Zero;
+        var top = windows[0].InputHwnd;
+        uint tid = Win32.GetWindowThreadProcessId(top, out _);
+        var gui = new Win32.GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<Win32.GUITHREADINFO>() };
+        if (Win32.GetGUIThreadInfo(tid, ref gui))
+        {
+            foreach (var cand in new[] { gui.hwndFocus, gui.hwndCaret, gui.hwndActive })
+            {
+                if (cand != IntPtr.Zero && WindowList.IsOwnedBy(cand, target))
+                    return cand;
+            }
+        }
+        return WindowList.IsOwnedBy(top, target) ? top : IntPtr.Zero;
+    }
+
+    private static void PostKey(IntPtr hwnd, ushort vk)
+    {
+        uint scan = Win32.MapVirtualKeyW(vk, Win32.MAPVK_VK_TO_VSC);
+        nint ext = ExtendedVks.Contains(vk) ? (1 << 24) : 0;
+        nint downLp = 1 | ((nint)(scan & 0xFF) << 16) | ext;
+        nint upLp = downLp | (1 << 30) | (unchecked((nint)0x80000000u));
+        Win32.PostMessageW(hwnd, Win32.WM_KEYDOWN, vk, downLp);
+        Win32.PostMessageW(hwnd, Win32.WM_KEYUP, vk, upLp);
+    }
+
+    private ExecOutcome ExecuteDrive(
+        ParsedCommand cmd,
+        TargetBinding? target,
+        double[] region,
+        int frameW,
+        int frameH,
+        Func<bool> shouldAbort,
+        Func<long> userInputCount,
+        CancellationToken ct)
+    {
+        // Modifier guard: refuse while user physically holds a modifier we aren't holding.
+        var modErr = CheckModifierGuard();
+        if (modErr != null) return new ExecOutcome(false, "noop", modErr);
+
+        // Element commands can still use UIA directly when available
+        if (cmd is PressElementCmd pe)
+        {
+            var r = _ax.ActOnElement(pe.N, "press", null, target, background: false);
+            if (r.Ok) return new ExecOutcome(true, r.Via ?? "ax-press");
+            var el = _ax.LookupElement(pe.N);
+            if (el == null) return new ExecOutcome(false, "noop", r.Error);
+            cmd = new ClickCmd(el.X + el.W / 2, el.Y + el.H / 2, MouseButton.Left, 1);
+        }
+        else if (cmd is TypeElementCmd te)
+        {
+            var r = _ax.ActOnElement(te.N, "type", te.Text, target, background: false);
+            if (r.Ok) return new ExecOutcome(true, r.Via ?? "ax-value");
+            var el = _ax.LookupElement(te.N);
+            if (el == null) return new ExecOutcome(false, "noop", r.Error);
+            SendClick(ToScreen(el.X + el.W / 2, el.Y + el.H / 2, region, frameW, frameH), MouseButton.Left, 1, target);
+            cmd = new TypeCmd(te.Text);
+        }
+        else if (cmd is FocusElementCmd fe)
+        {
+            var r = _ax.ActOnElement(fe.N, "focus", null, target, background: false);
+            return r.Ok ? new ExecOutcome(true, r.Via ?? "ax-focus") : new ExecOutcome(false, "noop", r.Error);
+        }
+
+        switch (cmd)
+        {
+            case MoveCmd m:
+                var mp = ToScreen(m.X, m.Y, region, frameW, frameH);
+                if (target != null && !IsPointOnTarget(mp.X, mp.Y, target))
+                    return new ExecOutcome(false, "noop", "off_target_window");
+                return SendInputs([MoveInput(mp.X, mp.Y)]) ? new ExecOutcome(true, "hid-events") : SendBlocked();
+
+            case ClickCmd c:
+                return SendClick(ToScreen(c.X, c.Y, region, frameW, frameH), c.Button, c.Count, target);
+
+            case DoubleCmd d:
+                return SendClick(ToScreen(d.X, d.Y, region, frameW, frameH), MouseButton.Left, 2, target);
+
+            case DragCmd dr:
+                var p1 = ToScreen(dr.X1, dr.Y1, region, frameW, frameH);
+                var p2 = ToScreen(dr.X2, dr.Y2, region, frameW, frameH);
+                if (target != null && (!IsPointOnTarget(p1.X, p1.Y, target) || !IsPointOnTarget(p2.X, p2.Y, target)))
+                    return new ExecOutcome(false, "noop", "off_target_window");
+                if (!SendInputs([MoveInput(p1.X, p1.Y), MouseInput(Win32.MOUSEEVENTF_LEFTDOWN)])) return SendBlocked();
+                _heldMouseButton = "left";
+                int steps = 12;
+                for (int i = 1; i <= steps; i++)
+                {
+                    if (ct.IsCancellationRequested || shouldAbort()) { ReleaseAll(); return new ExecOutcome(false, "noop", "interrupted"); }
+                    int ix = p1.X + (p2.X - p1.X) * i / steps;
+                    int iy = p1.Y + (p2.Y - p1.Y) * i / steps;
+                    SendInputs([MoveInput(ix, iy)]);
+                    Thread.Sleep(12);
+                }
+                SendInputs([MouseInput(Win32.MOUSEEVENTF_LEFTUP)]);
+                _heldMouseButton = null;
+                return new ExecOutcome(true, "hid-events");
+
+            case ScrollCmd sc:
+                var sp = ToScreen(sc.X, sc.Y, region, frameW, frameH);
+                if (target != null && !IsPointOnTarget(sp.X, sp.Y, target))
+                    return new ExecOutcome(false, "noop", "off_target_window");
+                var inputs = new List<Win32.INPUT> { MoveInput(sp.X, sp.Y) };
+                if (sc.Dy != 0) inputs.Add(MouseInput(Win32.MOUSEEVENTF_WHEEL, unchecked((uint)(sc.Dy * Win32.WHEEL_DELTA))));
+                if (sc.Dx != 0) inputs.Add(MouseInput(Win32.MOUSEEVENTF_HWHEEL, unchecked((uint)(-sc.Dx * Win32.WHEEL_DELTA))));
+                return SendInputs(inputs) ? new ExecOutcome(true, "hid-events") : SendBlocked();
+
+            case PressCmd p:
+                if (target != null && !WindowList.IsOwnedBy(Win32.GetForegroundWindow(), target))
+                    return new ExecOutcome(false, "noop", "off_target_window");
+                var vks = new List<ushort>();
+                foreach (var k in p.Keys)
+                {
+                    if (!VkMap.TryGetValue(k, out var vk))
+                        return new ExecOutcome(false, "noop", $"bad_command: unavailable key {k}");
+                    vks.Add(vk);
+                }
+                var seq = new List<Win32.INPUT>();
+                foreach (var vk in vks) seq.Add(VkInput(vk, up: false));
+                for (int i = vks.Count - 1; i >= 0; i--) seq.Add(VkInput(vks[i], up: true));
+                return SendInputs(seq) ? new ExecOutcome(true, "hid-events") : SendBlocked();
+
+            case HoldKeyCmd hk:
+                if (!VkMap.TryGetValue(hk.Key, out var hvk))
+                    return new ExecOutcome(false, "noop", $"bad_command: unavailable key {hk.Key}");
+                if (!SendInputs([VkInput(hvk, up: false)])) return SendBlocked();
+                _heldKeys.Add(hk.Key);
+                return new ExecOutcome(true, "hid-events");
+
+            case ReleaseKeyCmd rk:
+                if (VkMap.TryGetValue(rk.Key, out var rvk)) SendInputs([VkInput(rvk, up: true)]);
+                _heldKeys.Remove(rk.Key);
+                return new ExecOutcome(true, "hid-events");
+
+            case HoldMouseCmd hm:
+                uint mf = hm.Button switch
+                {
+                    MouseButton.Right => Win32.MOUSEEVENTF_RIGHTDOWN,
+                    MouseButton.Middle => Win32.MOUSEEVENTF_MIDDLEDOWN,
+                    _ => Win32.MOUSEEVENTF_LEFTDOWN
+                };
+                if (!SendInputs([MouseInput(mf)])) return SendBlocked();
+                _heldMouseButton = hm.Button.ToString().ToLowerInvariant();
+                return new ExecOutcome(true, "hid-events");
+
+            case ReleaseMouseCmd:
+                ReleaseHeldMouse();
+                return new ExecOutcome(true, "hid-events");
+
+            case TypeCmd t:
+                return DriveType(t.Text, target, shouldAbort, userInputCount, ct);
+
+            default:
+                return new ExecOutcome(false, "noop", "bad_command");
+        }
+    }
+
+    private ExecOutcome DriveType(string raw, TargetBinding? target, Func<bool> shouldAbort, Func<long> userInputCount, CancellationToken ct)
+    {
+        var text = raw.Replace("\r\n", "\n");
+        if (text.Length > 1000)
+            return new ExecOutcome(false, "noop", "bad_command: type line over 1000 chars on Windows; split it into shorter parts");
+        if (target != null && !WindowList.IsOwnedBy(Win32.GetForegroundWindow(), target))
+            return new ExecOutcome(false, "noop", "off_target_window");
+
+        long startUserCount = userInputCount();
+        int idx = 0;
+        foreach (var ch in text)
+        {
+            if (idx > 0)
+            {
+                Thread.Sleep(TypeGapMs);
+                if (ct.IsCancellationRequested || shouldAbort() || userInputCount() != startUserCount)
+                {
+                    ReleaseAll();
+                    return new ExecOutcome(false, "noop", "interrupted");
+                }
+                if (CheckModifierGuard() != null)
+                {
+                    ReleaseAll();
+                    return new ExecOutcome(false, "noop", "interrupted: modifier pressed");
+                }
+                if (target != null && !WindowList.IsOwnedBy(Win32.GetForegroundWindow(), target))
+                {
+                    ReleaseAll();
+                    return new ExecOutcome(false, "noop", "off_target_window");
+                }
+            }
+
+            List<Win32.INPUT> recs = ch switch
+            {
+                '\n' or '\r' => [VkInput(0x0D, false), VkInput(0x0D, true)],
+                '\t' => [VkInput(0x09, false), VkInput(0x09, true)],
+                _ => [
+                    UnicodeInput(ch, up: false),
+                    UnicodeInput(ch, up: true)
+                ]
+            };
+            if (!SendInputs(recs))
+            {
+                ReleaseAll();
+                return SendBlocked();
+            }
+            idx++;
+        }
+        return new ExecOutcome(true, "hid-events");
+    }
+
+    private ExecOutcome SendClick((int X, int Y) p, MouseButton btn, int count, TargetBinding? target)
+    {
+        if (target != null && !IsPointOnTarget(p.X, p.Y, target))
+            return new ExecOutcome(false, "noop", "off_target_window");
+        var (down, up) = btn switch
+        {
+            MouseButton.Right => (Win32.MOUSEEVENTF_RIGHTDOWN, Win32.MOUSEEVENTF_RIGHTUP),
+            MouseButton.Middle => (Win32.MOUSEEVENTF_MIDDLEDOWN, Win32.MOUSEEVENTF_MIDDLEUP),
+            _ => (Win32.MOUSEEVENTF_LEFTDOWN, Win32.MOUSEEVENTF_LEFTUP)
+        };
+        for (int i = 0; i < count; i++)
+        {
+            if (!SendInputs([MoveInput(p.X, p.Y), MouseInput(down), MouseInput(up)]))
+                return SendBlocked();
+            if (i + 1 < count) Thread.Sleep(45);
+        }
+        return new ExecOutcome(true, "hid-events");
+    }
+
+    public List<string> ReleaseAll()
+    {
+        var released = new List<string>();
+        foreach (var k in _heldKeys.ToList())
+        {
+            if (VkMap.TryGetValue(k, out var vk)) SendInputs([VkInput(vk, up: true)]);
+            released.Add(k);
+        }
+        _heldKeys.Clear();
+        if (_heldMouseButton != null)
+        {
+            released.Add($"mouse:{_heldMouseButton}");
+            ReleaseHeldMouse();
+        }
+        return released;
+    }
+
+    private void ReleaseHeldMouse()
+    {
+        if (_heldMouseButton == null) return;
+        uint f = _heldMouseButton switch
+        {
+            "right" => Win32.MOUSEEVENTF_RIGHTUP,
+            "middle" => Win32.MOUSEEVENTF_MIDDLEUP,
+            _ => Win32.MOUSEEVENTF_LEFTUP
+        };
+        SendInputs([MouseInput(f)]);
+        _heldMouseButton = null;
+    }
+
+    private string? CheckModifierGuard()
+    {
+        var heldVks = _heldKeys.Select(k => VkMap.TryGetValue(k, out var vk) ? vk : (ushort)0).ToHashSet();
+        foreach (var vk in GuardedModifiers)
+        {
+            if (heldVks.Contains(vk)) continue;
+            if ((Win32.GetAsyncKeyState(vk) & 0x8000) != 0)
+                return "A modifier key is held down. Release it and try again.";
+        }
+        return null;
+    }
+
+    private static bool IsPointOnTarget(int sx, int sy, TargetBinding target) =>
+        WindowList.IsOwnedBy(Win32.WindowFromPoint(new Win32.POINT { X = sx, Y = sy }), target);
+
+    private static (int X, int Y) ToScreen(int fx, int fy, double[] region, int frameW, int frameH) => (
+        (int)Math.Round(region[0] + (double)fx / Math.Max(1, frameW) * region[2]),
+        (int)Math.Round(region[1] + (double)fy / Math.Max(1, frameH) * region[3]));
+
+    private static Win32.INPUT MoveInput(int x, int y)
+    {
+        int left = Win32.GetSystemMetrics(Win32.SM_XVIRTUALSCREEN);
+        int top = Win32.GetSystemMetrics(Win32.SM_YVIRTUALSCREEN);
+        int w = Win32.GetSystemMetrics(Win32.SM_CXVIRTUALSCREEN);
+        int h = Win32.GetSystemMetrics(Win32.SM_CYVIRTUALSCREEN);
+        int nx = w <= 1 ? 0 : Math.Clamp((int)Math.Round((x - left) * 65535.0 / (w - 1)), 0, 65535);
+        int ny = h <= 1 ? 0 : Math.Clamp((int)Math.Round((y - top) * 65535.0 / (h - 1)), 0, 65535);
+        return MouseInput(Win32.MOUSEEVENTF_MOVE | Win32.MOUSEEVENTF_ABSOLUTE | Win32.MOUSEEVENTF_VIRTUALDESK, data: 0, dx: nx, dy: ny);
+    }
+
+    private static Win32.INPUT MouseInput(uint flags, uint data = 0, int dx = 0, int dy = 0) => new()
+    {
+        type = Win32.INPUT_MOUSE,
+        u = new Win32.INPUTUNION
+        {
+            mi = new Win32.MOUSEINPUT
+            {
+                dx = dx, dy = dy, mouseData = data, dwFlags = flags, dwExtraInfo = Win32.OUR_TAG
+            }
+        }
+    };
+
+    private static Win32.INPUT VkInput(ushort vk, bool up)
+    {
+        ushort scan = (ushort)(Win32.MapVirtualKeyW(vk, Win32.MAPVK_VK_TO_VSC) & 0xFF);
+        uint flags = (up ? Win32.KEYEVENTF_KEYUP : 0) | (ExtendedVks.Contains(vk) ? Win32.KEYEVENTF_EXTENDEDKEY : 0);
+        return new Win32.INPUT
+        {
+            type = Win32.INPUT_KEYBOARD,
+            u = new Win32.INPUTUNION
+            {
+                ki = new Win32.KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags, dwExtraInfo = Win32.OUR_TAG }
+            }
+        };
+    }
+
+    private static Win32.INPUT UnicodeInput(char ch, bool up) => new()
+    {
+        type = Win32.INPUT_KEYBOARD,
+        u = new Win32.INPUTUNION
+        {
+            ki = new Win32.KEYBDINPUT
+            {
+                wVk = 0,
+                wScan = ch,
+                dwFlags = Win32.KEYEVENTF_UNICODE | (up ? Win32.KEYEVENTF_KEYUP : 0),
+                dwExtraInfo = Win32.OUR_TAG
+            }
+        }
+    };
+
+    private static bool SendInputs(List<Win32.INPUT> inputs)
+    {
+        if (inputs.Count == 0) return true;
+        var arr = inputs.ToArray();
+        uint sent = Win32.SendInput((uint)arr.Length, arr, Marshal.SizeOf<Win32.INPUT>());
+        return sent == arr.Length;
+    }
+
+    private static ExecOutcome SendBlocked() =>
+        new(false, "noop", "SendInput was blocked by Windows (target window may be running as administrator).");
+
+    private static ExecOutcome ExecuteOpen(string target)
+    {
+        try
+        {
+            var trimmed = target.Trim();
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+            {
+                if (uri.Scheme is not ("http" or "https" or "mailto"))
+                    return new ExecOutcome(false, "noop", "open_scheme_refused: only http, https and mailto links are allowed");
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                return new ExecOutcome(true, "noop");
+            }
+
+            // Common folders
+            var folder = trimmed.ToLowerInvariant() switch
+            {
+                "downloads" => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
+                "documents" => Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                "desktop" => Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
+                _ => null
+            };
+            if (folder != null && Directory.Exists(folder))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+                return new ExecOutcome(true, "noop");
+            }
+
+            // Safe app launch lookup (exact name in PATH or friendly Windows aliases)
+            var exeAlias = trimmed.ToLowerInvariant() switch
+            {
+                "notepad" => "notepad.exe",
+                "calculator" or "calc" => "calc.exe",
+                "explorer" or "files" or "file explorer" => "explorer.exe",
+                "paint" => "mspaint.exe",
+                "settings" => "ms-settings:",
+                "terminal" => "wt.exe",
+                "browser" or "edge" => "msedge.exe",
+                "chrome" or "google chrome" => "chrome.exe",
+                "firefox" => "firefox.exe",
+                _ => null
+            };
+            if (exeAlias != null)
+            {
+                Process.Start(new ProcessStartInfo(exeAlias) { UseShellExecute = true });
+                return new ExecOutcome(true, "noop");
+            }
+
+            var onPath = BrainLaunch.FindOnPath(trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? trimmed : trimmed + ".exe");
+            if (onPath != null)
+            {
+                Process.Start(new ProcessStartInfo(onPath) { UseShellExecute = true });
+                return new ExecOutcome(true, "noop");
+            }
+
+            return new ExecOutcome(false, "noop", $"Could not find app \"{trimmed}\"");
+        }
+        catch (Exception ex)
+        {
+            return new ExecOutcome(false, "noop", $"open failed: {ex.Message}");
+        }
+    }
+
+    private static ExecOutcome ExecuteCopy(CommandImage? image)
+    {
+        if (image == null || string.IsNullOrEmpty(image.Png))
+            return new ExecOutcome(false, "noop", "bad_command: copy missing image");
+        try
+        {
+            var bytes = Convert.FromBase64String(image.Png);
+            System.Windows.Application.Current?.Dispatcher.Invoke(() =>
+            {
+                using var ms = new MemoryStream(bytes);
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+                System.Windows.Clipboard.SetImage(bmp);
+            });
+            return new ExecOutcome(true, "noop");
+        }
+        catch (Exception ex)
+        {
+            return new ExecOutcome(false, "noop", $"copy failed: {ex.Message}");
+        }
+    }
+}
