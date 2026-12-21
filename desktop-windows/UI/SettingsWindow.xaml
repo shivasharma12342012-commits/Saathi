@@ -5,21 +5,54 @@
         WindowStartupLocation="CenterScreen" Background="{DynamicResource ThemeSurface}">
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="170"/>
+            <ColumnDefinition Width="220"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
         <!-- Sidebar -->
         <Border Grid.Column="0" Background="{DynamicResource ThemeSurfaceSunken}" BorderBrush="{DynamicResource ThemeHairline}" BorderThickness="0,0,1,0">
-            <StackPanel Margin="10,16">
+            <StackPanel Margin="12,18">
+                <TextBlock Text="Saathi Settings" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="10,0,10,14"/>
                 <ListBox x:Name="NavList" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource ThemeInk}" SelectionChanged="OnPaneChanged">
-                    <ListBoxItem Content="General" Padding="10,7" FontSize="13"/>
-                    <ListBoxItem Content="Models" Padding="10,7" FontSize="13"/>
-                    <ListBoxItem Content="Voice" Padding="10,7" FontSize="13"/>
-                    <ListBoxItem Content="Safety" Padding="10,7" FontSize="13"/>
-                    <ListBoxItem Content="Shortcuts" Padding="10,7" FontSize="13"/>
-                    <ListBoxItem Content="Privacy" Padding="10,7" FontSize="13"/>
-                    <ListBoxItem Content="About" Padding="10,7" FontSize="13"/>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Margin" Value="0,1"/>
+                            <Setter Property="Padding" Value="12,8"/>
+                            <Setter Property="FontSize" Value="13"/>
+                            <Setter Property="Foreground" Value="{DynamicResource ThemeInk2}"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="ItemBd" CornerRadius="7" Background="Transparent" Margin="{TemplateBinding Margin}">
+                                            <Grid>
+                                                <Border x:Name="ActiveBar" Width="3" Margin="0,7,0,7" HorizontalAlignment="Left" CornerRadius="2" Background="Transparent"/>
+                                                <ContentPresenter Margin="14,8,10,8" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource ThemeCard}"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource ThemeInk}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource ThemeCard}"/>
+                                                <Setter TargetName="ActiveBar" Property="Background" Value="{DynamicResource ThemeCanopy}"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource ThemeInk}"/>
+                                                <Setter Property="FontWeight" Value="Medium"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBoxItem Content="General"/>
+                    <ListBoxItem Content="Models"/>
+                    <ListBoxItem Content="Voice"/>
+                    <ListBoxItem Content="Safety"/>
+                    <ListBoxItem Content="Shortcuts"/>
+                    <ListBoxItem Content="Privacy"/>
+                    <ListBoxItem Content="About"/>
                 </ListBox>
             </StackPanel>
         </Border>
@@ -49,12 +82,17 @@
                     <TextBlock Text="Provider &amp; model" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,4"/>
                     <Grid Margin="0,0,0,14">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="150"/>
+                            <ColumnDefinition Width="136"/>
                             <ColumnDefinition Width="8"/>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <ComboBox x:Name="SettingsProviderCombo" Grid.Column="0" Height="30" SelectionChanged="OnSettingsProviderChanged"/>
-                        <TextBox x:Name="SettingsModelBox" Grid.Column="2" Height="30" FontFamily="Consolas" Background="{DynamicResource ThemeInputBg}" Foreground="{DynamicResource ThemeInk}" BorderBrush="{DynamicResource ThemeHairlineStrong}" VerticalContentAlignment="Center" LostFocus="OnSettingsModelBlur"/>
+                        <ComboBox x:Name="SettingsModelCombo" Grid.Column="2" Height="30" IsEditable="True" FontFamily="Consolas"
+                                  VerticalContentAlignment="Center" SelectionChanged="OnSettingsModelSelected" LostFocus="OnSettingsModelBlur"/>
+                        <Button Grid.Column="4" Content="Refresh" Click="OnRefreshModels" Padding="10,4" Height="30"
+                                Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeInk}" BorderThickness="0" Cursor="Hand"/>
                     </Grid>
                     <TextBlock Text="API keys (Windows Credential Manager)" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,8,0,6"/>
                     <ComboBox x:Name="KeyAccountCombo" Width="240" HorizontalAlignment="Left" Margin="0,0,0,8" SelectionChanged="OnKeyAccountChanged"/>

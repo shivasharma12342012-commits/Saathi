@@ -24,6 +24,7 @@ public partial class PopoverWindow : Window
         StatusDot.Fill = _state.StatusColor;
         StatusLabel.Text = _state.StatusText;
         TalkHint.Text = $"Hold {_state.TalkShortcut.Display} to talk";
+        ModelChipBtn.Content = $"{_state.Provider} · {_state.Model} · {_state.SpeedPreset}";
 
         bool unreachable = _state.Status.Kind == ConnectionKind.Unreachable;
         if (!string.IsNullOrEmpty(_state.BrainNote) && _state.Status.Kind != ConnectionKind.Connected)

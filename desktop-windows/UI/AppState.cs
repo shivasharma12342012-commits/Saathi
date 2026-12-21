@@ -321,8 +321,16 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
             var next = value ?? "";
             if (_settings.SpeechModel == next) return;
             _settings.SpeechModel = next;
+            // Picking a cloud hearing model (e.g. groq:whisper-large-v3) must turn off VoiceLocal
+            // so whisper-local does not silently override the user's choice.
+            if (SpeechToTextOption.KeyAccountFor(next) != null && _settings.VoiceLocal)
+            {
+                _settings.VoiceLocal = false;
+                Notify(nameof(VoiceLocal));
+            }
             Save();
             Notify();
+            Notify(nameof(ActiveSttSpec));
             Notify(nameof(SendingText));
             Notify(nameof(DisclosureText));
             Notify(nameof(DisclosureAccepted));
@@ -330,6 +338,23 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
             _ = RestartBrainIfRunningAsync();
         }
     }
+
+    public string ActiveSttSpec
+    {
+        get
+        {
+            if (VoiceLocal) return "whisper-local";
+            if (!string.IsNullOrWhiteSpace(SpeechModel)) return SpeechModel.Trim();
+            if (BrainLaunch.Provider(Provider).Vendor == "groq" && !SecretStore.Has("OPENAI_API_KEY"))
+                return "groq:whisper-large-v3-turbo";
+            return "openai:gpt-4o-mini-transcribe";
+        }
+    }
+
+    public int EffectiveMaxFrameWidth =>
+        BrainLaunch.Provider(Provider).Vendor == "groq"
+            ? Math.Min(_settings.MaxFrameWidth, 960)
+            : _settings.MaxFrameWidth;
 
     public PointerTolerance PointerTolerance
     {
@@ -612,24 +637,9 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         Notify(nameof(DisclosureAccepted));
     }
 
-    public static async Task<List<string>> QueryOllamaModelsAsync()
-    {
-        try
-        {
-            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(900) };
-            var json = await http.GetStringAsync("http://127.0.0.1:11434/api/tags");
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.TryGetProperty("models", out var arr) && arr.ValueKind == JsonValueKind.Array)
-            {
-                return arr.EnumerateArray()
-                    .Select(e => e.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "")
-                    .Where(n => n.Length > 0)
-                    .ToList();
-            }
-        }
-        catch { }
-        return [];
-    }
+    public static Task<List<string>> QueryOllamaModelsAsync() =>
+        ModelCatalog.FetchAsync("Local", SecretStore.Read).ContinueWith(t =>
+            t.IsCompletedSuccessfully ? t.Result.Select(m => m.Id).ToList() : []);
 
     public bool SaveApiKey(string account, string value)
     {
@@ -753,7 +763,7 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
                 ConfirmCountdown = CountdownSeconds,
                 AppNotes = AppNotesEnabled,
                 DrawingsVisible = DrawingsVisible,
-                MaxFrameWidth = _settings.MaxFrameWidth,
+                MaxFrameWidth = EffectiveMaxFrameWidth,
                 BlankFrames = allowFirstLook || Isolated,
                 SpeakLive = VoiceOn
             };

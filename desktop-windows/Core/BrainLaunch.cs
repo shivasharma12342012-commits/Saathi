@@ -219,7 +219,7 @@ public static partial class BrainLaunch
         string? appBaseDir = null)
     {
         var baseDir = appBaseDir ?? AppContext.BaseDirectory;
-        var serve = new List<string> { "-m", "saathi.cli", "serve", "--host", host, "--port", port.ToString(), "--app-provider", providerSpec };
+        var serve = new List<string> { "-m", "saathi.cli", "serve", "--host", host, "--port", port.ToString(), "--provider", providerSpec };
         if (extraArgs != null) serve.AddRange(extraArgs);
 
         // 1. Bundled embeddable Python next to installed binary (<install>\brain\python\python.exe)

@@ -217,7 +217,7 @@ public sealed class ScreenCapture
             var (changed, changedRect) = DetectChange(output);
             if (!changed && !forceSend && _prevSample != null)
                 return null;
-            var jpeg = EncodeJpeg(output, 70L);
+            var jpeg = EncodeJpeg(output, maxEdge <= 960 ? 60L : 70L);
             return new CapturedFrame(jpeg, tw, th, display.Id, region, windowCount, privateTarget, true, capturedTs, changedRect);
         }
         finally

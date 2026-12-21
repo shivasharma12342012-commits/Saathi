@@ -9,8 +9,10 @@ import {
   Moon,
   Play,
   Plus,
+  RefreshCw,
   Send,
   Shield,
+  Square,
   Sun,
   Trash2,
   Copy,
@@ -22,7 +24,6 @@ import {Divider} from '@astryxdesign/core/Divider';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Grid} from '@astryxdesign/core/Grid';
 import {HStack, Layout, LayoutContent, LayoutPanel, VStack} from '@astryxdesign/core/Layout';
-import {List, ListItem} from '@astryxdesign/core/List';
 import {Selector} from '@astryxdesign/core/Selector';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Switch} from '@astryxdesign/core/Switch';
@@ -30,28 +31,57 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {SaathiMark} from './components/SaathiMark';
 import {SixClockChart} from './components/SixClockChart';
-import {hasNativeBridge, loadLocalRoutines, persistLocalRoutines, sendToHost, subscribeHost} from './bridge';
 import {
+  fetchProviderModels,
+  hasNativeBridge,
+  loadLocalRoutines,
+  persistLocalRoutines,
+  sendToHost,
+  subscribeHost,
+} from './bridge';
+import {
+  CURATED_MODELS,
   DEFAULT_STATE,
   LANGUAGES,
   PROVIDERS,
   STT_OPTIONS,
   type HostState,
   type InputMode,
+  type ModelOption,
   type RoutineItem,
   type SpeedPreset,
 } from './types';
 
 type Section = 'overview' | 'models' | 'voice' | 'routines' | 'activity' | 'privacy' | 'setup';
 
-const NAV: {id: Section; label: string; icon: ReactNode}[] = [
-  {id: 'overview', label: 'Overview', icon: <Activity size={16} strokeWidth={1.5} />},
-  {id: 'models', label: 'Models and keys', icon: <Cpu size={16} strokeWidth={1.5} />},
-  {id: 'voice', label: 'Voice and hearing', icon: <Mic size={16} strokeWidth={1.5} />},
-  {id: 'routines', label: 'Routines', icon: <Layers size={16} strokeWidth={1.5} />},
-  {id: 'activity', label: 'Activity', icon: <History size={16} strokeWidth={1.5} />},
-  {id: 'privacy', label: 'Safety and privacy', icon: <Shield size={16} strokeWidth={1.5} />},
-  {id: 'setup', label: 'Setup and shortcuts', icon: <Keyboard size={16} strokeWidth={1.5} />},
+const NAV_GROUPS: {label: string; items: {id: Section; label: string; icon: ReactNode}[]}[] = [
+  {
+    label: 'Workspace',
+    items: [
+      {id: 'overview', label: 'Overview', icon: <Activity size={16} strokeWidth={1.5} />},
+      {id: 'routines', label: 'Routines', icon: <Layers size={16} strokeWidth={1.5} />},
+      {id: 'activity', label: 'Activity', icon: <History size={16} strokeWidth={1.5} />},
+    ],
+  },
+  {
+    label: 'Configuration',
+    items: [
+      {id: 'models', label: 'Models and keys', icon: <Cpu size={16} strokeWidth={1.5} />},
+      {id: 'voice', label: 'Voice and hearing', icon: <Mic size={16} strokeWidth={1.5} />},
+      {id: 'privacy', label: 'Safety and privacy', icon: <Shield size={16} strokeWidth={1.5} />},
+    ],
+  },
+  {
+    label: 'System',
+    items: [{id: 'setup', label: 'Setup and shortcuts', icon: <Keyboard size={16} strokeWidth={1.5} />}],
+  },
+];
+
+const QUICK_TASKS = [
+  {label: 'Open Chrome', text: 'open Chrome'},
+  {label: 'Snap left', text: 'snap left'},
+  {label: 'Open VS Code', text: 'open VS Code'},
+  {label: 'Explain this screen', text: 'explain what is on my screen right now'},
 ];
 
 const MODE_OPTIONS = [
@@ -82,6 +112,23 @@ export default function App() {
   const [newRoutineMode, setNewRoutineMode] = useState<InputMode>('background');
   const [notice, setNotice] = useState<string | null>(null);
   const [activityFilter, setActivityFilter] = useState('');
+  const [providerModels, setProviderModels] = useState<Record<string, ModelOption[]>>(CURATED_MODELS);
+  const [refreshingModels, setRefreshingModels] = useState(false);
+
+  const loadModels = (provider: string) => {
+    setRefreshingModels(true);
+    void fetchProviderModels(provider)
+      .then((list) => {
+        if (list && list.length > 0) {
+          setProviderModels((prev) => ({...prev, [provider]: list}));
+        }
+      })
+      .finally(() => setRefreshingModels(false));
+  };
+
+  useEffect(() => {
+    if (hasNativeBridge()) loadModels(state.provider);
+  }, [state.provider]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-color-scheme', state.theme);
@@ -189,57 +236,79 @@ export default function App() {
     sendToHost('deleteRoutine', {id});
   };
 
+  const modelList = useMemo(() => {
+    const base = providerModels[state.provider] ?? CURATED_MODELS[state.provider] ?? [];
+    if (state.model && !base.some((m) => m.id === state.model)) {
+      return [{id: state.model, label: `${state.model} (custom)`}, ...base];
+    }
+    return base;
+  }, [providerModels, state.provider, state.model]);
+
   const sidebar = (
-    <LayoutPanel width={248} padding={4} label="Navigation" role="navigation">
-      <div className="saathi-sidebar-border" style={{height: '100%', padding: 16, borderRadius: 12}}>
-        <VStack gap={5} height="100%" justify="between">
-          <VStack gap={5}>
-            <HStack gap={3} align="center" justify="between">
-              <HStack gap={2} align="center">
-                <SaathiMark size={22} />
-                <Text type="large" weight="semibold">
+    <LayoutPanel width={256} padding={4} label="Navigation" role="navigation">
+      <div className="saathi-sidebar">
+        <VStack gap={4}>
+          <HStack gap={2} align="center" justify="between">
+            <HStack gap={2} align="center">
+              <SaathiMark size={22} />
+              <VStack gap={0}>
+                <Text type="body" weight="semibold">
                   Saathi
                 </Text>
-              </HStack>
-              <Button
-                label={state.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-                variant="ghost"
-                size="sm"
-                isIconOnly
-                icon={state.theme === 'dark' ? <Sun size={16} strokeWidth={1.5} /> : <Moon size={16} strokeWidth={1.5} />}
-                onClick={() => update({theme: state.theme === 'dark' ? 'light' : 'dark'})}
-              />
+                <Text type="supporting" color="secondary" size="2xs">
+                  Desktop companion
+                </Text>
+              </VStack>
             </HStack>
+            <Button
+              label={state.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              variant="ghost"
+              size="sm"
+              isIconOnly
+              icon={state.theme === 'dark' ? <Sun size={15} strokeWidth={1.5} /> : <Moon size={15} strokeWidth={1.5} />}
+              onClick={() => update({theme: state.theme === 'dark' ? 'light' : 'dark'})}
+            />
+          </HStack>
 
-            <List>
-              {NAV.map((item) => (
-                <ListItem
-                  key={item.id}
-                  label={item.label}
-                  startContent={item.icon}
-                  isSelected={section === item.id}
-                  onClick={() => setSection(item.id)}
-                />
-              ))}
-            </List>
-          </VStack>
+          <Divider />
 
-          <VStack gap={2}>
-            <Divider />
-            <HStack gap={2} align="center">
-              <StatusDot
-                variant={state.connected ? 'success' : 'neutral'}
-                label={state.statusText}
-              />
-              <Text type="supporting" color="secondary" maxLines={1}>
-                {state.connected ? 'Host connected' : 'Standalone preview'}
-              </Text>
-            </HStack>
-            <Text type="supporting" color="disabled">
-              <span className="saathi-kbd">Esc ×2</span> stops all actions
-            </Text>
+          <VStack gap={3}>
+            {NAV_GROUPS.map((group) => (
+              <div key={group.label} className="saathi-nav-group">
+                <div className="saathi-nav-group-label">{group.label}</div>
+                {group.items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="saathi-nav-btn"
+                    data-active={section === item.id}
+                    onClick={() => setSection(item.id)}>
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
           </VStack>
         </VStack>
+
+        <div className="saathi-sidebar-status">
+          <HStack gap={2} align="center">
+            <StatusDot
+              variant={state.connected ? 'success' : 'neutral'}
+              label={state.statusText}
+            />
+            <Text type="supporting" weight="medium" maxLines={1}>
+              {state.connected ? 'Host connected' : 'Standalone preview'}
+            </Text>
+          </HStack>
+          <Text type="supporting" color="secondary" size="2xs" maxLines={1}>
+            {state.provider} · {state.model}
+          </Text>
+          <Text type="supporting" color="disabled" size="2xs">
+            <span className="saathi-kbd">Esc ×2</span> stop · <span className="saathi-kbd">{state.talkShortcut}</span> talk
+          </Text>
+        </div>
       </div>
     </LayoutPanel>
   );
@@ -274,25 +343,53 @@ export default function App() {
             </HStack>
 
             <Card padding={4}>
-              <HStack gap={3} align="end">
-                <div style={{flex: 1}}>
-                  <TextInput
-                    label="Ask Saathi"
-                    isLabelHidden
-                    placeholder="Type a request or instant command, such as snap left or open notes"
-                    value={taskText}
-                    onChange={(v) => setTaskText(v)}
-                    onEnter={runTask}
-                    width="100%"
+              <VStack gap={3}>
+                <HStack gap={3} align="end">
+                  <div style={{flex: 1}}>
+                    <TextInput
+                      label="Ask Saathi"
+                      isLabelHidden
+                      placeholder="Type a request or instant command, such as open Chrome or snap left"
+                      value={taskText}
+                      onChange={(v) => setTaskText(v)}
+                      onEnter={runTask}
+                      width="100%"
+                    />
+                  </div>
+                  <Button
+                    label="Send"
+                    variant="primary"
+                    icon={<Send size={15} strokeWidth={1.5} />}
+                    onClick={runTask}
                   />
-                </div>
-                <Button
-                  label="Send"
-                  variant="primary"
-                  icon={<Send size={15} strokeWidth={1.5} />}
-                  onClick={runTask}
-                />
-              </HStack>
+                  <Button
+                    label="Stop"
+                    variant="ghost"
+                    icon={<Square size={14} strokeWidth={1.5} />}
+                    onClick={() => {
+                      sendToHost('stop');
+                      flash('Stopped active task');
+                    }}
+                  />
+                </HStack>
+                <HStack gap={2} wrap="wrap">
+                  {QUICK_TASKS.map((qt) => (
+                    <Button
+                      key={qt.label}
+                      label={qt.label}
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setTaskText(qt.text);
+                        if (hasNativeBridge()) {
+                          sendToHost('ask', {text: qt.text});
+                          flash(`Running: ${qt.label}`);
+                        }
+                      }}
+                    />
+                  ))}
+                </HStack>
+              </VStack>
             </Card>
 
             <Grid columns={{minWidth: 180}} gap={4}>
@@ -381,15 +478,37 @@ export default function App() {
                   onChange={(name) => {
                     if (!name) return;
                     const found = PROVIDERS.find((p) => p.name === name);
-                    update({provider: name, model: found?.defaultModel ?? state.model});
+                    const first = (providerModels[name] ?? CURATED_MODELS[name] ?? [])[0]?.id;
+                    update({provider: name, model: first ?? found?.defaultModel ?? state.model});
+                    if (hasNativeBridge()) loadModels(name);
                   }}
-                  width={320}
+                  width={340}
                 />
+                <HStack gap={3} align="end" wrap="wrap">
+                  <Selector
+                    label="Model"
+                    options={modelList.map((m) => ({value: m.id, label: m.label, description: m.id}))}
+                    value={state.model}
+                    onChange={(val) => val && update({model: val})}
+                    width={420}
+                  />
+                  <Button
+                    label="Refresh models"
+                    variant="secondary"
+                    icon={<RefreshCw size={14} strokeWidth={1.5} />}
+                    isLoading={refreshingModels}
+                    onClick={() => loadModels(state.provider)}
+                  />
+                </HStack>
                 <TextInput
-                  label="Model ID"
+                  label="Custom model ID"
                   value={state.model}
                   onChange={(v) => update({model: v})}
-                  description={providerMeta.note}
+                  description={
+                    state.provider === 'Groq'
+                      ? `${providerMeta.note} Frame width auto-capped at ${state.effectiveMaxFrameWidth ?? 960} px to stay inside Groq free-tier token limits.`
+                      : providerMeta.note
+                  }
                   width={420}
                 />
                 {providerMeta.keyAccount && (
@@ -463,8 +582,13 @@ export default function App() {
                   options={STT_OPTIONS.map((o) => ({value: o.spec, label: o.label}))}
                   value={state.speechModel}
                   isDisabled={state.voiceLocal}
-                  onChange={(v) => update({speechModel: v ?? ''})}
-                  width={360}
+                  onChange={(v) => {
+                    const spec = v ?? '';
+                    const isCloud = spec.length > 0;
+                    update(isCloud ? {speechModel: spec, voiceLocal: false} : {speechModel: spec});
+                  }}
+                  description={`Active hearing engine: ${state.activeStt ?? (state.voiceLocal ? 'whisper-local' : state.speechModel || 'auto')}`}
+                  width={380}
                 />
                 {!state.voiceLocal && sttMeta.keyAccount && (
                   <VStack gap={3}>

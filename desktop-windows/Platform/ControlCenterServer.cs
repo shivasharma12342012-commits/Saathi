@@ -127,6 +127,19 @@ public sealed class ControlCenterServer : IDisposable
             res.Headers["X-Frame-Options"] = "DENY";
 
             var path = req.Url?.AbsolutePath ?? "/";
+            if (path == "/api/models" && req.HttpMethod == "GET")
+            {
+                if (!ValidToken(req)) { res.StatusCode = 403; res.Close(); return; }
+                var prov = req.QueryString["provider"] ?? _state.Provider;
+                var models = await ModelCatalog.FetchAsync(prov, SecretStore.Read);
+                var json = JsonSerializer.Serialize(new { provider = prov, models }, JsonOpts);
+                var bytes = Encoding.UTF8.GetBytes(json);
+                res.ContentType = "application/json; charset=utf-8";
+                res.ContentLength64 = bytes.Length;
+                await res.OutputStream.WriteAsync(bytes);
+                res.Close();
+                return;
+            }
             if (path == "/api/state" && req.HttpMethod == "GET")
             {
                 if (!ValidToken(req)) { res.StatusCode = 403; res.Close(); return; }
@@ -194,6 +207,8 @@ public sealed class ControlCenterServer : IDisposable
             provider = _state.Provider,
             model = _state.Model,
             speechModel = _state.SpeechModel,
+            activeStt = _state.ActiveSttSpec,
+            effectiveMaxFrameWidth = _state.EffectiveMaxFrameWidth,
             voiceLocal = _state.VoiceLocal,
             voiceLanguage = _state.VoiceLanguage,
             voiceOn = _state.VoiceOn,
@@ -246,6 +261,9 @@ public sealed class ControlCenterServer : IDisposable
         {
             case "ask":
                 if (root.TryGetProperty("text", out var txt)) _state.Ask(txt.GetString() ?? "");
+                break;
+            case "stop":
+                _state.StopEverything();
                 break;
             case "saveKey":
                 if (root.TryGetProperty("account", out var acc) && root.TryGetProperty("value", out var val))

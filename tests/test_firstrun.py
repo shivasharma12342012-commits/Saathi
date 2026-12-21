@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -143,7 +144,8 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
     monkeypatch.setenv("SAATHI_APP_KEYS", "OPENROUTER_API_KEY")
     notes = serve_notes(Config(provider="openrouter:x/y", decider="local"))
-    assert notes[-1] == "model openrouter:x/y uses OPENROUTER_API_KEY, from Saathi.app (Keychain)"
+    where = "from Saathi (Credential Manager)" if sys.platform == "win32" else "from Saathi.app (Keychain)"
+    assert notes[-1] == f"model openrouter:x/y uses OPENROUTER_API_KEY, {where}"
     assert len(notes) == 2 and "push to talk is off" in notes[0]  # no OpenAI key for speech (public #1250)
     assert not any("sk-or" in n for n in notes)
     monkeypatch.delenv("SAATHI_APP_KEYS")

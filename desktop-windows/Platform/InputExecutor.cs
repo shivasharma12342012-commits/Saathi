@@ -23,6 +23,8 @@ public sealed class InputExecutor
     private readonly HashSet<string> _heldKeys = new(StringComparer.OrdinalIgnoreCase);
     private string? _heldMouseButton;
     private readonly UiAutomationBackend _ax;
+    private static readonly uint SelfPid = Win32.GetCurrentProcessId();
+    private static List<(string Name, string Path)>? _startMenuCache;
 
     public InputExecutor(UiAutomationBackend ax)
     {
@@ -124,9 +126,18 @@ public sealed class InputExecutor
 
         if (mode == InputMode.Background)
         {
-            if (target == null)
+            // Whole-screen Background mode: infer the target window from the command
+            // point or active non-Saathi foreground window instead of failing with no_target_app.
+            var effTarget = target;
+            if (effTarget == null && cmd.Point is { } pt)
+            {
+                var sp = ToScreen(pt.X, pt.Y, region, frameW, frameH);
+                effTarget = WindowList.TargetFromHwnd(Win32.WindowFromPoint(new Win32.POINT { X = sp.X, Y = sp.Y }), SelfPid);
+            }
+            effTarget ??= WindowList.ForegroundNonSelfTarget(SelfPid);
+            if (effTarget == null)
                 return new ExecOutcome(false, "noop", "no_target_app");
-            return ExecuteBackground(cmd, target, region, frameW, frameH);
+            return ExecuteBackground(cmd, effTarget, region, frameW, frameH, driveConsent, shouldAbort, userInputCount, ct);
         }
 
         return new ExecOutcome(false, "noop", "bad_command");
@@ -153,7 +164,16 @@ public sealed class InputExecutor
         };
     }
 
-    private ExecOutcome ExecuteBackground(ParsedCommand cmd, TargetBinding target, double[] region, int frameW, int frameH)
+    private ExecOutcome ExecuteBackground(
+        ParsedCommand cmd,
+        TargetBinding target,
+        double[] region,
+        int frameW,
+        int frameH,
+        bool driveConsent,
+        Func<bool> shouldAbort,
+        Func<long> userInputCount,
+        CancellationToken ct)
     {
         switch (cmd)
         {
@@ -178,12 +198,21 @@ public sealed class InputExecutor
             case ScrollCmd sc:
                 var sp = ToScreen(sc.X, sc.Y, region, frameW, frameH);
                 var sh = Win32.WindowFromPoint(new Win32.POINT { X = sp.X, Y = sp.Y });
-                if (!WindowList.IsOwnedBy(sh, target)) return new ExecOutcome(false, "noop", "off_target_window");
+                if (!WindowList.IsOwnedBy(sh, target))
+                    sh = FindTargetFocusWindow(target);
+                if (sh == IntPtr.Zero) return new ExecOutcome(false, "noop", "off_target_window");
                 nint lp = Win32.MakePointLParam(sp.X, sp.Y);
+                // Protocol DY is pixels (>0 = down). Windows WM_MOUSEWHEEL is negative for down, ~120 per notch.
                 if (sc.Dy != 0)
-                    Win32.PostMessageW(sh, Win32.WM_MOUSEWHEEL, (nuint)(((ushort)(short)(sc.Dy * Win32.WHEEL_DELTA)) << 16), lp);
+                {
+                    short wheelY = (short)(-Math.Clamp(sc.Dy, -3600, 3600));
+                    Win32.PostMessageW(sh, Win32.WM_MOUSEWHEEL, (nuint)(((ushort)wheelY) << 16), lp);
+                }
                 if (sc.Dx != 0)
-                    Win32.PostMessageW(sh, Win32.WM_MOUSEHWHEEL, (nuint)(((ushort)(short)(-sc.Dx * Win32.WHEEL_DELTA)) << 16), lp);
+                {
+                    short wheelX = (short)Math.Clamp(sc.Dx, -3600, 3600);
+                    Win32.PostMessageW(sh, Win32.WM_MOUSEHWHEEL, (nuint)(((ushort)wheelX) << 16), lp);
+                }
                 return new ExecOutcome(true, "pid-events");
 
             case TypeCmd t:
@@ -199,7 +228,11 @@ public sealed class InputExecutor
 
             case PressCmd p:
                 if (p.Keys.Length > 1)
+                {
+                    if (driveConsent)
+                        return ExecuteDrive(cmd, target: null, region, frameW, frameH, shouldAbort, userInputCount, ct);
                     return new ExecOutcome(false, "noop", "background_focus: shortcuts with modifiers need Drive mode");
+                }
                 if (!VkMap.TryGetValue(p.Keys[0], out var vk))
                     return new ExecOutcome(false, "noop", $"bad_command: unavailable key {p.Keys[0]}");
                 var kh = FindTargetFocusWindow(target);
@@ -351,8 +384,9 @@ public sealed class InputExecutor
                 if (target != null && !IsPointOnTarget(sp.X, sp.Y, target))
                     return new ExecOutcome(false, "noop", "off_target_window");
                 var inputs = new List<Win32.INPUT> { MoveInput(sp.X, sp.Y) };
-                if (sc.Dy != 0) inputs.Add(MouseInput(Win32.MOUSEEVENTF_WHEEL, unchecked((uint)(sc.Dy * Win32.WHEEL_DELTA))));
-                if (sc.Dx != 0) inputs.Add(MouseInput(Win32.MOUSEEVENTF_HWHEEL, unchecked((uint)(-sc.Dx * Win32.WHEEL_DELTA))));
+                // Protocol DY is pixels (>0 = down). Windows MOUSEEVENTF_WHEEL is negative for down, ~120 per notch.
+                if (sc.Dy != 0) inputs.Add(MouseInput(Win32.MOUSEEVENTF_WHEEL, unchecked((uint)(-Math.Clamp(sc.Dy, -3600, 3600)))));
+                if (sc.Dx != 0) inputs.Add(MouseInput(Win32.MOUSEEVENTF_HWHEEL, unchecked((uint)Math.Clamp(sc.Dx, -3600, 3600))));
                 return SendInputs(inputs) ? new ExecOutcome(true, "hid-events") : SendBlocked();
 
             case PressCmd p:
@@ -614,18 +648,27 @@ public sealed class InputExecutor
                 return new ExecOutcome(true, "noop");
             }
 
-            // Safe app launch lookup (exact name in PATH or friendly Windows aliases)
+            // Safe app launch lookup (friendly Windows aliases, PATH, Start Menu shortcuts, bare domains)
             var exeAlias = trimmed.ToLowerInvariant() switch
             {
                 "notepad" => "notepad.exe",
                 "calculator" or "calc" => "calc.exe",
                 "explorer" or "files" or "file explorer" => "explorer.exe",
                 "paint" => "mspaint.exe",
-                "settings" => "ms-settings:",
-                "terminal" => "wt.exe",
-                "browser" or "edge" => "msedge.exe",
+                "settings" or "windows settings" => "ms-settings:",
+                "terminal" or "windows terminal" => "wt.exe",
+                "cmd" or "command prompt" => "cmd.exe",
+                "powershell" => "powershell.exe",
+                "browser" or "edge" or "microsoft edge" => "msedge.exe",
                 "chrome" or "google chrome" => "chrome.exe",
-                "firefox" => "firefox.exe",
+                "firefox" or "mozilla firefox" => "firefox.exe",
+                "vscode" or "vs code" or "visual studio code" or "code" => "code.cmd",
+                "word" or "microsoft word" => "winword.exe",
+                "excel" or "microsoft excel" => "excel.exe",
+                "powerpoint" or "microsoft powerpoint" => "powerpnt.exe",
+                "outlook" => "outlook.exe",
+                "task manager" => "taskmgr.exe",
+                "control panel" => "control.exe",
                 _ => null
             };
             if (exeAlias != null)
@@ -634,10 +677,27 @@ public sealed class InputExecutor
                 return new ExecOutcome(true, "noop");
             }
 
-            var onPath = BrainLaunch.FindOnPath(trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? trimmed : trimmed + ".exe");
+            var onPath = BrainLaunch.FindOnPath(trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? trimmed : trimmed + ".exe")
+                         ?? BrainLaunch.FindOnPath(trimmed + ".cmd");
             if (onPath != null)
             {
                 Process.Start(new ProcessStartInfo(onPath) { UseShellExecute = true });
+                return new ExecOutcome(true, "noop");
+            }
+
+            // Start Menu shortcut lookup (finds Comet, ChatGPT, LibreOffice, Antigravity, etc.)
+            var lnk = FindStartMenuShortcut(trimmed);
+            if (lnk != null)
+            {
+                Process.Start(new ProcessStartInfo(lnk) { UseShellExecute = true });
+                return new ExecOutcome(true, "noop");
+            }
+
+            // Bare domain fallback (e.g., open "youtube.com")
+            if (!trimmed.Contains(' ') && trimmed.Contains('.') && !trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                Uri.TryCreate("https://" + trimmed, UriKind.Absolute, out var webUri))
+            {
+                Process.Start(new ProcessStartInfo(webUri.AbsoluteUri) { UseShellExecute = true });
                 return new ExecOutcome(true, "noop");
             }
 
@@ -647,6 +707,33 @@ public sealed class InputExecutor
         {
             return new ExecOutcome(false, "noop", $"open failed: {ex.Message}");
         }
+    }
+
+    private static string? FindStartMenuShortcut(string name)
+    {
+        if (_startMenuCache == null)
+        {
+            var found = new List<(string Name, string Path)>();
+            foreach (var dir in new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            })
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                try
+                {
+                    foreach (var f in Directory.EnumerateFiles(dir, "*.lnk", SearchOption.AllDirectories))
+                        found.Add((System.IO.Path.GetFileNameWithoutExtension(f), f));
+                }
+                catch { }
+            }
+            _startMenuCache = found;
+        }
+        var q = name.Trim();
+        return _startMenuCache.FirstOrDefault(x => string.Equals(x.Name, q, StringComparison.OrdinalIgnoreCase)).Path
+               ?? _startMenuCache.FirstOrDefault(x => x.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).Path;
     }
 
     private static ExecOutcome ExecuteCopy(CommandImage? image)

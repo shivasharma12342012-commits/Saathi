@@ -286,6 +286,13 @@ def system_prompt(
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
+    elif app_client and not guide and platform == "windows":
+        win_open = (
+            'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends)\n'
+            'open "Name"               (open or switch to an app/folder: open "Chrome", open "VS Code", open "Downloads")\n'
+            "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture)\n"
+        )
+        prompt = prompt.replace("wait MS ", win_open + "wait MS ", 1)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

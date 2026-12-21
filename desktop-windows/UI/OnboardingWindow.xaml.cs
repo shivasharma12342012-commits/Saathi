@@ -20,7 +20,8 @@ public partial class OnboardingWindow : Window
 
         ProviderCombo.ItemsSource = BrainLaunch.Providers.Select(p => p.Name).ToList();
         ProviderCombo.SelectedItem = _state.Provider;
-        ModelBox.Text = _state.Model;
+        PopulateModelList(_state.Provider, _state.Model);
+        _ = RefreshModelsAsync(_state.Provider);
         SpeakRepliesCheck.IsChecked = _state.VoiceOn;
         VoiceLocalCheck.IsChecked = _state.VoiceLocal;
         _state.PropertyChanged += (_, e) =>
@@ -94,19 +95,48 @@ public partial class OnboardingWindow : Window
         }
     }
 
+    private void PopulateModelList(string providerName, string? current, List<ModelOption>? live = null)
+    {
+        bool prev = _initializing;
+        _initializing = true;
+        var items = (live ?? ModelCatalog.CuratedFor(providerName)).Select(m => m.Id).ToList();
+        if (!string.IsNullOrWhiteSpace(current) && !items.Contains(current, StringComparer.OrdinalIgnoreCase))
+            items.Insert(0, current);
+        ModelCombo.ItemsSource = items;
+        ModelCombo.Text = current ?? "";
+        _initializing = prev;
+    }
+
+    private async Task RefreshModelsAsync(string providerName)
+    {
+        var live = await ModelCatalog.FetchAsync(providerName, SecretStore.Read);
+        Dispatcher.Invoke(() =>
+        {
+            if (string.Equals(_state.Provider, providerName, StringComparison.OrdinalIgnoreCase))
+                PopulateModelList(providerName, _state.Model, live);
+        });
+    }
+
     private void OnProviderChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_initializing || ProviderCombo.SelectedItem is not string name) return;
         _state.Provider = name;
         _state.Model = ModelChoice.PreselectedModel(name);
-        ModelBox.Text = _state.Model;
+        PopulateModelList(name, _state.Model);
+        _ = RefreshModelsAsync(name);
         UpdateProviderUI();
     }
 
-    private void OnModelChanged(object sender, TextChangedEventArgs e)
+    private void OnModelSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (_initializing) return;
-        _state.Model = ModelBox.Text;
+        if (_initializing || ModelCombo.SelectedItem is not string m || string.IsNullOrWhiteSpace(m)) return;
+        _state.Model = m.Trim();
+    }
+
+    private void OnModelBlur(object sender, RoutedEventArgs e)
+    {
+        if (!_initializing && !string.IsNullOrWhiteSpace(ModelCombo.Text))
+            _state.Model = ModelCombo.Text.Trim();
     }
 
     private void OnSaveKey(object sender, RoutedEventArgs e)

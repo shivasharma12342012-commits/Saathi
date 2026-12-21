@@ -36,7 +36,8 @@ public partial class SettingsWindow : Window
         BrainUrlBox.Text = _state.BrainUrl;
         SettingsProviderCombo.ItemsSource = BrainLaunch.Providers.Select(p => p.Name).ToList();
         SettingsProviderCombo.SelectedItem = _state.Provider;
-        SettingsModelBox.Text = _state.Model;
+        PopulateModelDropdown(_state.Provider, _state.Model);
+        _ = RefreshModelDropdownAsync(_state.Provider);
         KeyAccountCombo.ItemsSource = BrainLaunch.KeyAccounts;
         KeyAccountCombo.SelectedIndex = 0;
         RefreshKeyStatus();
@@ -158,23 +159,55 @@ public partial class SettingsWindow : Window
         else BrainUrlBox.Text = _state.BrainUrl;
     }
 
+    private void PopulateModelDropdown(string providerName, string? currentModel, List<ModelOption>? live = null)
+    {
+        bool prev = _loading;
+        _loading = true;
+        var items = (live ?? ModelCatalog.CuratedFor(providerName)).Select(m => m.Id).ToList();
+        if (!string.IsNullOrWhiteSpace(currentModel) && !items.Contains(currentModel, StringComparer.OrdinalIgnoreCase))
+            items.Insert(0, currentModel);
+        SettingsModelCombo.ItemsSource = items;
+        SettingsModelCombo.Text = currentModel ?? "";
+        _loading = prev;
+    }
+
+    private async Task RefreshModelDropdownAsync(string providerName)
+    {
+        var live = await ModelCatalog.FetchAsync(providerName, SecretStore.Read);
+        Dispatcher.Invoke(() =>
+        {
+            if (string.Equals(_state.Provider, providerName, StringComparison.OrdinalIgnoreCase))
+                PopulateModelDropdown(providerName, _state.Model, live);
+        });
+    }
+
     private void OnSettingsProviderChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || SettingsProviderCombo.SelectedItem is not string name) return;
         _state.Provider = name;
         _state.Model = ModelChoice.PreselectedModel(name);
-        SettingsModelBox.Text = _state.Model;
+        PopulateModelDropdown(name, _state.Model);
+        _ = RefreshModelDropdownAsync(name);
+        _ = _state.RestartBrainIfRunningAsync();
+    }
+
+    private void OnSettingsModelSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || SettingsModelCombo.SelectedItem is not string m || string.IsNullOrWhiteSpace(m)) return;
+        _state.Model = m.Trim();
         _ = _state.RestartBrainIfRunningAsync();
     }
 
     private void OnSettingsModelBlur(object sender, RoutedEventArgs e)
     {
-        if (!_loading)
+        if (!_loading && !string.IsNullOrWhiteSpace(SettingsModelCombo.Text))
         {
-            _state.Model = SettingsModelBox.Text.Trim();
+            _state.Model = SettingsModelCombo.Text.Trim();
             _ = _state.RestartBrainIfRunningAsync();
         }
     }
+
+    private void OnRefreshModels(object sender, RoutedEventArgs e) => _ = RefreshModelDropdownAsync(_state.Provider);
 
     private void OnKeyAccountChanged(object sender, SelectionChangedEventArgs e) => RefreshKeyStatus();
 
@@ -184,7 +217,7 @@ public partial class SettingsWindow : Window
         _state.SaveApiKey(acc, SettingsKeyBox.Password);
         SettingsKeyBox.Clear();
         SettingsProviderCombo.SelectedItem = _state.Provider;
-        SettingsModelBox.Text = _state.Model;
+        PopulateModelDropdown(_state.Provider, _state.Model);
         RefreshKeyStatus();
         RefreshSttKeyPanel();
     }
@@ -198,7 +231,7 @@ public partial class SettingsWindow : Window
         _state.SaveApiKey(opt.KeyAccount, SttKeyBox.Password);
         SttKeyBox.Clear();
         SettingsProviderCombo.SelectedItem = _state.Provider;
-        SettingsModelBox.Text = _state.Model;
+        PopulateModelDropdown(_state.Provider, _state.Model);
         RefreshKeyStatus();
         RefreshSttKeyPanel();
     }
@@ -223,9 +256,16 @@ public partial class SettingsWindow : Window
         }
         if (VoiceNameCombo.SelectedItem is string vn) _state.VoiceName = vn;
         _state.MicrophoneId = MicCombo.SelectedIndex > 0 ? MicCombo.SelectedItem as string : null;
+        var pickedStt = SpeechModelCombo.SelectedIndex >= 0 && SpeechModelCombo.SelectedIndex < SpeechToTextOption.All.Length
+            ? SpeechToTextOption.All[SpeechModelCombo.SelectedIndex].Spec
+            : _state.SpeechModel;
+        if (SpeechToTextOption.KeyAccountFor(pickedStt) != null && !string.Equals(pickedStt, _state.SpeechModel, StringComparison.OrdinalIgnoreCase))
+        {
+            // User explicitly selected a cloud hearing model: turn off local-only override automatically.
+            SettingsVoiceLocal.IsChecked = false;
+        }
         _state.VoiceLocal = SettingsVoiceLocal.IsChecked == true;
-        if (SpeechModelCombo.SelectedIndex >= 0 && SpeechModelCombo.SelectedIndex < SpeechToTextOption.All.Length)
-            _state.SpeechModel = SpeechToTextOption.All[SpeechModelCombo.SelectedIndex].Spec;
+        _state.SpeechModel = pickedStt;
         if (VoiceLangCombo.SelectedIndex >= 0 && VoiceLangCombo.SelectedIndex < BrainLaunch.VoiceLanguages.Length)
             _state.VoiceLanguage = BrainLaunch.VoiceLanguages[VoiceLangCombo.SelectedIndex].Code;
         RefreshSttKeyPanel();

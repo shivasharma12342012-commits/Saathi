@@ -51,6 +51,13 @@
                 </StackPanel>
             </Border>
 
+            <!-- Active model chip -->
+            <StackPanel Orientation="Horizontal" Margin="14,0,14,8">
+                <Button x:Name="ModelChipBtn" Click="OnControlCenter" Padding="8,3"
+                        Background="{DynamicResource ThemeSurfaceSunken}" BorderBrush="{DynamicResource ThemeHairline}" BorderThickness="1"
+                        Foreground="{DynamicResource ThemeInk2}" FontSize="11" Cursor="Hand" ToolTip="Change model in Control Center"/>
+            </StackPanel>
+
             <!-- Sending indicator -->
             <StackPanel x:Name="SendingRow" Orientation="Horizontal" Margin="14,0,14,8" Visibility="Collapsed">
                 <Ellipse Width="6" Height="6" Fill="{DynamicResource ThemeCanopy}" Margin="0,0,6,0" VerticalAlignment="Center"/>

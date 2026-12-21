@@ -846,6 +846,7 @@ def cmd_doctor(args) -> int:
         "gemini",
         "openrouter",
         "deepseek",
+        "groq",
         "vercel",
         "openai-compatible",
         "typesafe",
@@ -1831,15 +1832,20 @@ def serve_notes(cfg: Config) -> list[str]:
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Saathi.app (Keychain)" if src in supplied else "from this environment"
+        where = (
+            ("from Saathi (Credential Manager)" if sys.platform == "win32" else "from Saathi.app (Keychain)")
+            if src in supplied
+            else "from this environment"
+        )
         notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:
+        machine = "this PC" if sys.platform == "win32" else "this Mac"
         try:
             notes.append(
                 f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))}: "
-                "audio stays on this Mac"
+                f"audio stays on {machine}"
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")

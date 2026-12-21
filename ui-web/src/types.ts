@@ -42,6 +42,8 @@ export interface HostState {
   provider: string;
   model: string;
   speechModel: string;
+  activeStt?: string;
+  effectiveMaxFrameWidth?: number;
   voiceLocal: boolean;
   voiceLanguage: string;
   voiceOn: boolean;
@@ -74,6 +76,64 @@ export const PROVIDERS = [
   {name: 'Demo', vendor: 'fake', keyAccount: null, defaultModel: 'demo', note: 'Scripted dry-run sandbox with no key or capture.'},
 ] as const;
 
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export const CURATED_MODELS: Record<string, ModelOption[]> = {
+  Groq: [
+    {id: 'meta-llama/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B Vision (recommended, fast)'},
+    {id: 'meta-llama/llama-4-maverick-17b-128e-instruct', label: 'Llama 4 Maverick 17B Vision'},
+    {id: 'qwen/qwen3.8-27b', label: 'Qwen 3.8 27B Vision (low free-tier TPM)'},
+  ],
+  OpenRouter: [
+    {id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5 (fast)'},
+    {id: 'google/gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite'},
+    {id: 'openai/gpt-6-luna', label: 'GPT-6 Luna'},
+    {id: 'meta-llama/llama-4-scout', label: 'Llama 4 Scout Vision'},
+    {id: 'qwen/qwen2.5-vl-72b-instruct', label: 'Qwen 2.5 VL 72B'},
+    {id: 'anthropic/claude-sonnet-4.5', label: 'Claude Sonnet 4.5'},
+  ],
+  OpenAI: [
+    {id: 'gpt-6-luna', label: 'GPT-6 Luna'},
+    {id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini'},
+    {id: 'gpt-5.4', label: 'GPT-5.4'},
+    {id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini'},
+    {id: 'gpt-4o-mini', label: 'GPT-4o Mini'},
+    {id: 'gpt-4o', label: 'GPT-4o'},
+  ],
+  Anthropic: [
+    {id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5'},
+    {id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5'},
+    {id: 'claude-3-5-sonnet-latest', label: 'Claude 3.5 Sonnet'},
+    {id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku'},
+  ],
+  Gemini: [
+    {id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite'},
+    {id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash'},
+    {id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro'},
+    {id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash'},
+  ],
+  DeepSeek: [
+    {id: 'deepseek-flash', label: 'DeepSeek Flash (vision)'},
+    {id: 'deepseek-chat', label: 'DeepSeek Chat'},
+  ],
+  Local: [
+    {id: 'qwen3.5:4b', label: 'Qwen 3.5 4B (Ollama)'},
+    {id: 'qwen3-vl:4b-instruct', label: 'Qwen 3 VL 4B Instruct (Ollama)'},
+    {id: 'qwen2.5vl:7b', label: 'Qwen 2.5 VL 7B (Ollama)'},
+    {id: 'llama3.2-vision:11b', label: 'Llama 3.2 Vision 11B (Ollama)'},
+    {id: 'llava:7b', label: 'LLaVA 7B (Ollama)'},
+  ],
+  ChatGPT: [
+    {id: 'default', label: 'Codex CLI default'},
+    {id: 'o4-mini', label: 'o4-mini'},
+    {id: 'gpt-5', label: 'GPT-5'},
+  ],
+  Demo: [{id: 'demo', label: 'Scripted demo (offline, dry-run only)'}],
+};
+
 export const STT_OPTIONS = [
   {spec: '', label: 'Automatic (follows provider / OpenAI)', keyAccount: null},
   {spec: 'groq:whisper-large-v3-turbo', label: 'Groq — Whisper Large v3 Turbo', keyAccount: 'GROQ_API_KEY'},
@@ -103,6 +163,8 @@ export const DEFAULT_STATE: HostState = {
   provider: 'Groq',
   model: 'meta-llama/llama-4-scout-17b-16e-instruct',
   speechModel: 'groq:whisper-large-v3-turbo',
+  activeStt: 'groq:whisper-large-v3-turbo',
+  effectiveMaxFrameWidth: 960,
   voiceLocal: false,
   voiceLanguage: '',
   voiceOn: false,

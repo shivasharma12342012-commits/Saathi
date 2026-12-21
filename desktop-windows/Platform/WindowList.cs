@@ -190,6 +190,32 @@ public static class WindowList
         return GetProcessStartTime(target.Pid) == target.StartTime;
     }
 
+    public static TargetBinding? ForegroundNonSelfTarget(uint selfPid)
+    {
+        var fg = Win32.GetForegroundWindow();
+        var t = TargetFromHwnd(fg, selfPid);
+        if (t != null) return t;
+        var first = EnumerateVisible().FirstOrDefault(w =>
+            w.Pid != selfPid && !w.IsIconic && IsAxWindow(w) &&
+            !w.ExeName.Equals("TextInputHost", StringComparison.OrdinalIgnoreCase) &&
+            !w.ExeName.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase));
+        return first == null ? null : new TargetBinding(first.Pid, first.StartTime, first.ExeName.Length > 0 ? first.ExeName : "app");
+    }
+
+    public static TargetBinding? TargetFromHwnd(IntPtr hwnd, uint selfPid)
+    {
+        if (hwnd == IntPtr.Zero) return null;
+        var cls = GetClassName(hwnd);
+        if (ExcludedAxClasses.Contains(cls)) return null;
+        var (pid, _) = ResolveOwner(hwnd, cls);
+        if (pid == 0 || pid == selfPid) return null;
+        var start = GetProcessStartTime(pid);
+        if (start == null) return null;
+        var img = GetProcessImagePath(pid);
+        var exe = img != null ? Path.GetFileNameWithoutExtension(img) : "app";
+        return new TargetBinding(pid, start.Value, exe);
+    }
+
     public static string? ForegroundAppName(TargetBinding? bound)
     {
         var fg = Win32.GetForegroundWindow();

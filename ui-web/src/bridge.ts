@@ -1,4 +1,4 @@
-import type {HostState, RoutineItem} from './types';
+import type {HostState, ModelOption, RoutineItem} from './types';
 
 function hostToken(): string | null {
   try {
@@ -41,6 +41,21 @@ export function subscribeHost(onState: (state: Partial<HostState>) => void): () 
     active = false;
     window.clearInterval(timer);
   };
+}
+
+export async function fetchProviderModels(provider: string): Promise<ModelOption[] | null> {
+  const token = hostToken();
+  if (!token) return null;
+  try {
+    const r = await fetch(`/api/models?provider=${encodeURIComponent(provider)}`, {
+      headers: {'X-Saathi-Token': token},
+    });
+    if (!r.ok) return null;
+    const data = (await r.json()) as {models?: ModelOption[]};
+    return Array.isArray(data.models) ? data.models : null;
+  } catch {
+    return null;
+  }
 }
 
 export function persistLocalRoutines(routines: RoutineItem[]): void {

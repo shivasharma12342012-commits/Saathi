@@ -48,6 +48,8 @@ public sealed class ClientSession : IDisposable
     private bool _brainVerified;
     private uint _frameSeq;
     private uint _audioSeq;
+    private long _lastAxTick;
+    private static readonly uint SelfPid = Win32.GetCurrentProcessId();
     private string? _lastCmdId;
     private string? _lastFrontmost;
     private List<string> _lastHeld = [];
@@ -350,9 +352,13 @@ public sealed class ClientSession : IDisposable
                 if (frame != null)
                 {
                     await SendFrameAsync(frame, ct);
-                    // In Private mode (or periodically), publish updated AX element table bound to this frame.
-                    if (Config.IsPrivate)
+                    // Publish AX element table bound to this frame (both Private mode and active foreground app in Screen mode).
+                    var nowTick = Environment.TickCount64;
+                    if (Config.IsPrivate || nowTick - _lastAxTick >= 1200)
+                    {
+                        _lastAxTick = nowTick;
                         await SendAxElementsAsync(frame, _frameSeq, ct);
+                    }
                     first = false;
                 }
             }
@@ -403,7 +409,9 @@ public sealed class ClientSession : IDisposable
     {
         try
         {
-            var snap = _ax.ReadTree(BoundTarget, frame.Region, frame.Width, frame.Height, storeTable: true);
+            var axTarget = BoundTarget ?? WindowList.ForegroundNonSelfTarget(SelfPid);
+            if (axTarget == null) return;
+            var snap = _ax.ReadTree(axTarget, frame.Region, frame.Width, frame.Height, storeTable: true);
             var payload = new AxElements
             {
                 Table = snap.TableId,
@@ -424,7 +432,9 @@ public sealed class ClientSession : IDisposable
             var frame = _latestFrame;
             double[] region = frame?.Region ?? [0, 0, 1920, 1080];
             int fw = frame?.W ?? 1920, fh = frame?.H ?? 1080;
-            var snap = _ax.ReadTree(BoundTarget, region, fw, fh, storeTable: true);
+            var axTarget = BoundTarget ?? WindowList.ForegroundNonSelfTarget(SelfPid);
+            if (axTarget == null) return;
+            var snap = _ax.ReadTree(axTarget, region, fw, fh, storeTable: true);
             var result = new AxResult
             {
                 QueryId = query.QueryId,
