@@ -171,13 +171,23 @@ public partial class SettingsWindow : Window
         _loading = prev;
     }
 
-    private async Task RefreshModelDropdownAsync(string providerName)
+    private async Task RefreshModelDropdownAsync(string providerName, bool forceRefresh = false)
     {
-        var live = await ModelCatalog.FetchAsync(providerName, SecretStore.Read);
-        Dispatcher.Invoke(() =>
+        var fetched = await ModelCatalog.FetchDetailedAsync(providerName, SecretStore.Read, forceRefresh);
+        if (!IsLoaded) return;
+        _ = Dispatcher.BeginInvoke(() =>
         {
-            if (string.Equals(_state.Provider, providerName, StringComparison.OrdinalIgnoreCase))
-                PopulateModelDropdown(providerName, _state.Model, live);
+            if (!IsLoaded || !string.Equals(_state.Provider, providerName, StringComparison.OrdinalIgnoreCase)) return;
+            PopulateModelDropdown(providerName, _state.Model, fetched.Models);
+            if (!string.IsNullOrEmpty(fetched.Warning))
+            {
+                ModelStatusLabel.Text = fetched.Warning;
+                ModelStatusLabel.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ModelStatusLabel.Visibility = Visibility.Collapsed;
+            }
         });
     }
 
@@ -207,7 +217,7 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void OnRefreshModels(object sender, RoutedEventArgs e) => _ = RefreshModelDropdownAsync(_state.Provider);
+    private void OnRefreshModels(object sender, RoutedEventArgs e) => _ = RefreshModelDropdownAsync(_state.Provider, forceRefresh: true);
 
     private void OnKeyAccountChanged(object sender, SelectionChangedEventArgs e) => RefreshKeyStatus();
 
@@ -240,6 +250,7 @@ public partial class SettingsWindow : Window
     {
         if (KeyAccountCombo.SelectedItem is not string acc) return;
         SecretStore.Delete(acc);
+        ModelCatalog.ClearCache();
         RefreshKeyStatus();
         RefreshSttKeyPanel();
     }

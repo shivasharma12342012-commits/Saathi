@@ -15,10 +15,14 @@ if (-not (Test-Path $VenvPy)) {
     Write-Host "==> Creating Python virtual environment..." -ForegroundColor Cyan
     if (Get-Command uv -ErrorAction SilentlyContinue) {
         uv venv --python 3.12 (Join-Path $Root ".venv")
+        if ($LASTEXITCODE -ne 0) { throw "uv venv failed with exit code $LASTEXITCODE" }
         uv pip install --python $VenvPy -e "$Root[dev,voice]"
+        if ($LASTEXITCODE -ne 0) { throw "uv pip install failed with exit code $LASTEXITCODE" }
     } elseif (Get-Command python -ErrorAction SilentlyContinue) {
         python -m venv (Join-Path $Root ".venv")
+        if ($LASTEXITCODE -ne 0) { throw "python -m venv failed with exit code $LASTEXITCODE" }
         & $VenvPy -m pip install -e "$Root[dev,voice]"
+        if ($LASTEXITCODE -ne 0) { throw "pip install failed with exit code $LASTEXITCODE" }
     } else {
         throw "Python 3.11+ or uv is required. Install Python from https://python.org or uv from https://docs.astral.sh/uv/."
     }
@@ -37,9 +41,17 @@ if (-not $SkipUi) {
             try {
                 if (-not (Test-Path (Join-Path $UiDir "node_modules"))) {
                     & $NpmCmd.Source install --no-audit --no-fund
+                    if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
                 }
-                & (Join-Path $UiDir "node_modules\.bin\vite.cmd") build
-                if ($LASTEXITCODE -ne 0) { throw "ui-web build failed" }
+                $TscCmd = Join-Path $UiDir "node_modules\.bin\tsc.cmd"
+                if (Test-Path $TscCmd) {
+                    & $TscCmd --noEmit
+                    if ($LASTEXITCODE -ne 0) { throw "ui-web type check failed with exit code $LASTEXITCODE" }
+                }
+                $ViteCmd = Join-Path $UiDir "node_modules\.bin\vite.cmd"
+                if (-not (Test-Path $ViteCmd)) { throw "vite.cmd missing after npm install" }
+                & $ViteCmd build
+                if ($LASTEXITCODE -ne 0) { throw "ui-web build failed with exit code $LASTEXITCODE" }
             } finally {
                 Pop-Location
             }

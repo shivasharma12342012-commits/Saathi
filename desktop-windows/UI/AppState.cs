@@ -30,8 +30,10 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     private readonly List<(string Text, bool Replay)> _pendingText = [];
     private bool _disposed;
     private bool _isConnecting;
+    private bool _restartPending;
     private bool _firstLookActive;
     private bool _wantsLive;
+    private string? _startedVoiceKey;
     private DateTimeOffset? _firstLookStart;
     private readonly Dictionary<string, DateTimeOffset> _confirmStarted = [];
 
@@ -152,10 +154,14 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         get => _settings.Provider;
         set
         {
-            _settings.Provider = value;
+            var next = string.IsNullOrWhiteSpace(value) ? "Demo" : value.Trim();
+            if (string.Equals(_settings.Provider, next, StringComparison.OrdinalIgnoreCase)) return;
+            _settings.Provider = next;
             _settings.ProviderPickedForMe = false;
             Save();
             Notify();
+            Notify(nameof(EffectiveMaxFrameWidth));
+            Notify(nameof(ActiveSttSpec));
             Notify(nameof(ModelOffer));
             Notify(nameof(SendingText));
             Notify(nameof(DisclosureText));
@@ -168,7 +174,9 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         get => _settings.Model;
         set
         {
-            _settings.Model = value;
+            var next = (value ?? "").Trim();
+            if (string.Equals(_settings.Model, next, StringComparison.Ordinal)) return;
+            _settings.Model = next;
             _settings.ProviderPickedForMe = false;
             Save();
             Notify();
@@ -638,12 +646,12 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     }
 
     public static Task<List<string>> QueryOllamaModelsAsync() =>
-        ModelCatalog.FetchAsync("Local", SecretStore.Read).ContinueWith(t =>
-            t.IsCompletedSuccessfully ? t.Result.Select(m => m.Id).ToList() : []);
+        ModelCatalog.FetchInstalledOllamaAsync();
 
     public bool SaveApiKey(string account, string value)
     {
         if (!SecretStore.Save(account, value)) return false;
+        ModelCatalog.ClearCache();
         var switchTo = ModelChoice.ProviderAfterSavingKey(Provider, account);
         if (switchTo != null)
         {
@@ -672,6 +680,12 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
 
     public async Task RestartBrainIfRunningAsync()
     {
+        if (_disposed) return;
+        if (_isConnecting)
+        {
+            _restartPending = true;
+            return;
+        }
         if (Brain.IsRunning)
         {
             DisconnectSession();
@@ -687,7 +701,12 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
 
     public async Task ConnectAsync(bool allowFirstLook = false)
     {
-        if (_disposed || _isConnecting) return;
+        if (_disposed) return;
+        if (_isConnecting)
+        {
+            _restartPending = true;
+            return;
+        }
         if (!allowFirstLook && !DisclosureAccepted)
         {
             Status = ConnectionStatus.Off;
@@ -696,9 +715,21 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         }
         if (CaptureMode == CaptureMode.App && string.IsNullOrWhiteSpace(PrivateApp) && !allowFirstLook)
         {
-            BrainNote = "Private mode: pick an app in Settings > Privacy.";
-            Status = ConnectionStatus.Unreachable(BrainNote);
+            _lastProblem = "Private mode: pick an app in Settings > Privacy.";
+            BrainNote = _lastProblem;
+            Status = ConnectionStatus.Unreachable(_lastProblem);
             return;
+        }
+        if (!allowFirstLook && !Isolated)
+        {
+            var reqKey = BrainLaunch.Provider(Provider).KeyAccount;
+            if (reqKey != null && !SecretStore.Has(reqKey))
+            {
+                _lastProblem = $"{Provider} needs {reqKey}. Paste it in Models and keys (or Settings > Models) and try again.";
+                BrainNote = _lastProblem;
+                Status = ConnectionStatus.Unreachable(_lastProblem);
+                return;
+            }
         }
 
         _isConnecting = true;
@@ -711,30 +742,35 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
             var effProvider = allowFirstLook ? "Demo" : Provider;
             var effModel = allowFirstLook ? "demo" : Model;
             var spec = BrainLaunch.Spec(effProvider, effModel);
+            var keys = allowFirstLook || Isolated
+                ? new Dictionary<string, string>()
+                : SecretStore.ReadMany(BrainLaunch.BrainKeyAccounts(effProvider, LiveProvider, SpeechModel));
+            var extraArgs = allowFirstLook
+                ? Array.Empty<string>()
+                : BrainLaunch.VoiceServeArguments(VoiceLocal, VoiceLanguage, SpeechModel);
+            var voiceKey = string.Join("|", extraArgs);
+            var keyFp = BrainProcess.ComputeFingerprint(keys);
 
             var endpoint = BrainLaunch.LocalEndpoint(url);
             if (AutoStartBrain && endpoint != null)
             {
-                bool alreadyRunning = Brain.IsRunning && Brain.StartedSpec == spec;
+                bool alreadyRunning = Brain.IsRunning
+                    && Brain.StartedSpec == spec
+                    && Brain.KeyFingerprint == keyFp
+                    && _startedVoiceKey == voiceKey;
                 if (!alreadyRunning)
                 {
                     if (!BrainProcess.IsPortOpen(endpoint.Value.Host, endpoint.Value.Port) || Brain.IsRunning)
                     {
-                        var keys = allowFirstLook || Isolated
-                            ? new Dictionary<string, string>()
-                            : SecretStore.ReadMany(BrainLaunch.BrainKeyAccounts(effProvider, LiveProvider, SpeechModel));
-                        var extraArgs = allowFirstLook
-                            ? Array.Empty<string>()
-                            : BrainLaunch.VoiceServeArguments(VoiceLocal, VoiceLanguage, SpeechModel);
-
                         var (ok, actualUrl, err) = await Brain.StartAsync(url, spec, keys, extraArgs);
                         if (!ok)
                         {
-                            _lastProblem = err;
-                            BrainNote = err;
-                            Status = ConnectionStatus.Unreachable(err ?? "Could not start brain.");
+                            _lastProblem = err ?? "Could not start brain.";
+                            BrainNote = _lastProblem;
+                            Status = ConnectionStatus.Unreachable(_lastProblem);
                             return;
                         }
+                        _startedVoiceKey = voiceKey;
                         url = actualUrl;
                         ownerToken = Brain.OwnerToken;
                     }
@@ -774,9 +810,21 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
             _session = session;
             await session.ConnectAsync();
         }
+        catch (Exception ex)
+        {
+            App.LogCrash("ConnectAsync", ex);
+            _lastProblem = $"Connection failed: {ex.Message}";
+            BrainNote = _lastProblem;
+            Status = ConnectionStatus.Unreachable(_lastProblem);
+        }
         finally
         {
             _isConnecting = false;
+            if (_restartPending && !_disposed)
+            {
+                _restartPending = false;
+                _ = RestartBrainIfRunningAsync();
+            }
         }
     }
 
@@ -1083,10 +1131,17 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     public string BuildDiagnosticReport()
     {
         var logs = new List<(string, string)>();
-        var logPath = Path.Combine(SettingsStore.LogsDir, "brain.log");
-        if (File.Exists(logPath))
+        foreach (var name in new[] { "brain.log", "app-errors.log" })
         {
-            try { logs.Add(("brain.log", File.ReadAllText(logPath))); } catch { }
+            var logPath = Path.Combine(SettingsStore.LogsDir, name);
+            if (!File.Exists(logPath)) continue;
+            try
+            {
+                using var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var sr = new StreamReader(fs);
+                logs.Add((name, sr.ReadToEnd()));
+            }
+            catch { }
         }
         var p = BrainLaunch.Provider(Provider);
         var keyStatus = p.KeyAccount == null ? "not-needed" : SecretStore.Has(p.KeyAccount) ? "saved" : "missing";

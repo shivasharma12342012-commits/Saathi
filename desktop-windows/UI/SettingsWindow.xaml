@@ -94,6 +94,7 @@
                         <Button Grid.Column="4" Content="Refresh" Click="OnRefreshModels" Padding="10,4" Height="30"
                                 Background="{DynamicResource ThemeSurfaceSunken}" Foreground="{DynamicResource ThemeInk}" BorderThickness="0" Cursor="Hand"/>
                     </Grid>
+                    <TextBlock x:Name="ModelStatusLabel" FontSize="11.5" Foreground="{DynamicResource ThemeHold}" TextWrapping="Wrap" Margin="0,-8,0,10" Visibility="Collapsed"/>
                     <TextBlock Text="API keys (Windows Credential Manager)" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,8,0,6"/>
                     <ComboBox x:Name="KeyAccountCombo" Width="240" HorizontalAlignment="Left" Margin="0,0,0,8" SelectionChanged="OnKeyAccountChanged"/>
                     <TextBlock x:Name="KeySavedLabel" FontSize="12" Foreground="{DynamicResource ThemeLanded}" Margin="0,0,0,6"/>

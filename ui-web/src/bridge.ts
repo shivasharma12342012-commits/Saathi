@@ -1,4 +1,4 @@
-import type {HostState, ModelOption, RoutineItem} from './types';
+import type {HostState, ModelFetchResponse, RoutineItem} from './types';
 
 function hostToken(): string | null {
   try {
@@ -10,30 +10,53 @@ function hostToken(): string | null {
 
 export const hasNativeBridge = (): boolean => Boolean(hostToken());
 
-export function sendToHost(type: string, payload: Record<string, unknown> = {}): void {
+export async function sendToHost(
+  type: string,
+  payload: Record<string, unknown> = {},
+): Promise<{ok: boolean; error?: string}> {
   const token = hostToken();
-  if (!token) return;
-  void fetch('/api/action', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Saathi-Token': token,
-    },
-    body: JSON.stringify({type, ...payload}),
-  }).catch(() => {});
+  if (!token) return {ok: false, error: 'Desktop host is not connected.'};
+  try {
+    const r = await fetch('/api/action', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Saathi-Token': token,
+      },
+      body: JSON.stringify({type, ...payload}),
+    });
+    const data = (await r.json().catch(() => null)) as {ok?: boolean; error?: string} | null;
+    if (!r.ok || data?.ok === false) {
+      return {ok: false, error: data?.error ?? `Host returned HTTP ${r.status}`};
+    }
+    return {ok: true};
+  } catch (err) {
+    return {ok: false, error: err instanceof Error ? err.message : 'Host unreachable.'};
+  }
 }
 
-export function subscribeHost(onState: (state: Partial<HostState>) => void): () => void {
+export function subscribeHost(
+  onState: (state: Partial<HostState>) => void,
+  onReachability?: (reachable: boolean) => void,
+): () => void {
   const token = hostToken();
   if (!token) return () => {};
   let active = true;
+  let misses = 0;
   const pull = () => {
     void fetch('/api/state', {headers: {'X-Saathi-Token': token}})
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((data) => {
-        if (active && data && typeof data === 'object') onState(data as Partial<HostState>);
+        if (!active) return;
+        misses = 0;
+        onReachability?.(true);
+        if (data && typeof data === 'object') onState(data as Partial<HostState>);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        misses += 1;
+        if (misses >= 2) onReachability?.(false);
+      });
   };
   pull();
   const timer = window.setInterval(pull, 2000);
@@ -43,16 +66,26 @@ export function subscribeHost(onState: (state: Partial<HostState>) => void): () 
   };
 }
 
-export async function fetchProviderModels(provider: string): Promise<ModelOption[] | null> {
+export async function fetchProviderModels(
+  provider: string,
+  refresh = false,
+): Promise<ModelFetchResponse | null> {
   const token = hostToken();
   if (!token) return null;
   try {
-    const r = await fetch(`/api/models?provider=${encodeURIComponent(provider)}`, {
+    const qs = `provider=${encodeURIComponent(provider)}${refresh ? '&refresh=1' : ''}`;
+    const r = await fetch(`/api/models?${qs}`, {
       headers: {'X-Saathi-Token': token},
     });
     if (!r.ok) return null;
-    const data = (await r.json()) as {models?: ModelOption[]};
-    return Array.isArray(data.models) ? data.models : null;
+    const data = (await r.json()) as Partial<ModelFetchResponse>;
+    if (!Array.isArray(data.models)) return null;
+    return {
+      provider: data.provider ?? provider,
+      models: data.models,
+      source: data.source ?? 'curated',
+      warning: data.warning ?? null,
+    };
   } catch {
     return null;
   }

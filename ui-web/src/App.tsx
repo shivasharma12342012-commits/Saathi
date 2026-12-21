@@ -110,44 +110,94 @@ export default function App() {
   const [newRoutinePrompt, setNewRoutinePrompt] = useState('');
   const [newRoutinePreset, setNewRoutinePreset] = useState<SpeedPreset>('balanced');
   const [newRoutineMode, setNewRoutineMode] = useState<InputMode>('background');
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{text: string; kind: 'info' | 'warning'} | null>(null);
   const [activityFilter, setActivityFilter] = useState('');
   const [providerModels, setProviderModels] = useState<Record<string, ModelOption[]>>(CURATED_MODELS);
   const [refreshingModels, setRefreshingModels] = useState(false);
+  const [modelWarning, setModelWarning] = useState<string | null>(null);
+  const [customModelDraft, setCustomModelDraft] = useState(DEFAULT_STATE.model);
+  const [hostReachable, setHostReachable] = useState<boolean>(hasNativeBridge());
+  const [themeOverride, setThemeOverride] = useState<'dark' | 'light' | null>(() => {
+    try {
+      const t = localStorage.getItem('saathi_theme');
+      return t === 'dark' || t === 'light' ? t : null;
+    } catch {
+      return null;
+    }
+  });
 
-  const loadModels = (provider: string) => {
+  const activeTheme = themeOverride ?? state.theme;
+
+  const loadModels = (provider: string, refresh = false) => {
     setRefreshingModels(true);
-    void fetchProviderModels(provider)
-      .then((list) => {
-        if (list && list.length > 0) {
-          setProviderModels((prev) => ({...prev, [provider]: list}));
+    void fetchProviderModels(provider, refresh)
+      .then((res) => {
+        if (res && res.models.length > 0) {
+          setProviderModels((prev) => ({...prev, [provider]: res.models}));
         }
+        setModelWarning(res?.warning ?? null);
       })
       .finally(() => setRefreshingModels(false));
   };
+
+  useEffect(() => {
+    setCustomModelDraft(state.model);
+  }, [state.model]);
 
   useEffect(() => {
     if (hasNativeBridge()) loadModels(state.provider);
   }, [state.provider]);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-color-scheme', state.theme);
-  }, [state.theme]);
+    document.documentElement.setAttribute('data-color-scheme', activeTheme);
+  }, [activeTheme]);
 
   useEffect(() => {
-    return subscribeHost((patch) => {
-      setState((prev) => ({...prev, ...patch}));
-    });
+    return subscribeHost(
+      (patch) => {
+        setState((prev) => ({...prev, ...patch}));
+      },
+      (reachable) => {
+        setHostReachable(reachable);
+      },
+    );
   }, []);
 
-  const flash = (msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => setNotice((curr) => (curr === msg ? null : curr)), 2600);
+  const flash = (text: string, kind: 'info' | 'warning' = 'info') => {
+    setNotice({text, kind});
+    window.setTimeout(() => setNotice((curr) => (curr?.text === text ? null : curr)), 3400);
   };
 
   const update = (patch: Partial<HostState>, hostType = 'update') => {
     setState((prev) => ({...prev, ...patch}));
-    sendToHost(hostType, patch as Record<string, unknown>);
+    if (hasNativeBridge()) {
+      void sendToHost(hostType, patch as Record<string, unknown>).then((res) => {
+        if (!res.ok) flash(res.error ?? 'Failed to update host', 'warning');
+      });
+    }
+  };
+
+  const toggleTheme = () => {
+    const next: 'dark' | 'light' = activeTheme === 'dark' ? 'light' : 'dark';
+    setThemeOverride(next);
+    try {
+      localStorage.setItem('saathi_theme', next);
+    } catch {
+      // ignore storage quota
+    }
+  };
+
+  const applyCustomModel = () => {
+    const next = customModelDraft.trim();
+    if (!next) {
+      flash('Enter a non-empty model ID', 'warning');
+      setCustomModelDraft(state.model);
+      return;
+    }
+    if (next !== state.model) {
+      update({model: next});
+      flash(`Model set to ${next}`);
+    }
   };
 
   const providerMeta = useMemo(
@@ -184,28 +234,50 @@ export default function App() {
   const runTask = () => {
     const q = taskText.trim();
     if (!q) return;
-    setTaskText('');
-    if (hasNativeBridge()) {
-      sendToHost('ask', {text: q});
-      flash('Request sent to Saathi');
-    } else {
-      flash('Desktop host offline — run Saathi.cmd to execute requests');
+    if (!hasNativeBridge()) {
+      flash('Desktop host offline — run Saathi.cmd to execute requests', 'warning');
+      return;
     }
+    setTaskText('');
+    void sendToHost('ask', {text: q}).then((res) => {
+      flash(res.ok ? 'Request sent to Saathi' : res.error ?? 'Could not send request', res.ok ? 'info' : 'warning');
+    });
   };
 
   const saveKey = (account: string, value: string, clear: () => void) => {
     const trimmed = value.trim();
-    if (!trimmed) return;
-    clear();
-    setState((prev) => ({...prev, savedKeys: {...prev.savedKeys, [account]: true}}));
-    sendToHost('saveKey', {account, value: trimmed});
-    flash(hasNativeBridge() ? `${account} saved in Credential Manager` : `${account} noted (connect host to store securely)`);
+    if (!trimmed) {
+      flash('Paste an API key first', 'warning');
+      return;
+    }
+    if (!hasNativeBridge()) {
+      clear();
+      flash(`${account} noted (connect host via Saathi.cmd to store securely)`, 'warning');
+      return;
+    }
+    void sendToHost('saveKey', {account, value: trimmed}).then((res) => {
+      if (res.ok) {
+        clear();
+        setState((prev) => ({...prev, savedKeys: {...prev.savedKeys, [account]: true}}));
+        flash(`${account} saved in Credential Manager`);
+        loadModels(state.provider, true);
+      } else {
+        flash(res.error ?? `Could not save ${account}`, 'warning');
+      }
+    });
   };
 
   const deleteKey = (account: string) => {
-    setState((prev) => ({...prev, savedKeys: {...prev.savedKeys, [account]: false}}));
-    sendToHost('deleteKey', {account});
-    flash(`${account} removed`);
+    if (!hasNativeBridge()) return;
+    void sendToHost('deleteKey', {account}).then((res) => {
+      if (res.ok) {
+        setState((prev) => ({...prev, savedKeys: {...prev.savedKeys, [account]: false}}));
+        flash(`${account} removed`);
+        loadModels(state.provider, true);
+      } else {
+        flash(res.error ?? `Could not remove ${account}`, 'warning');
+      }
+    });
   };
 
   const addRoutine = () => {
@@ -261,12 +333,12 @@ export default function App() {
               </VStack>
             </HStack>
             <Button
-              label={state.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              label={activeTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               variant="ghost"
               size="sm"
               isIconOnly
-              icon={state.theme === 'dark' ? <Sun size={15} strokeWidth={1.5} /> : <Moon size={15} strokeWidth={1.5} />}
-              onClick={() => update({theme: state.theme === 'dark' ? 'light' : 'dark'})}
+              icon={activeTheme === 'dark' ? <Sun size={15} strokeWidth={1.5} /> : <Moon size={15} strokeWidth={1.5} />}
+              onClick={toggleTheme}
             />
           </HStack>
 
@@ -318,8 +390,30 @@ export default function App() {
       <VStack gap={6} width="100%">
         {notice && (
           <HStack justify="end">
-            <Badge label={notice} variant="info" />
+            <Badge label={notice.text} variant={notice.kind === 'warning' ? 'warning' : 'info'} />
           </HStack>
+        )}
+
+        {hasNativeBridge() && !hostReachable && (
+          <Card padding={4}>
+            <HStack justify="between" align="center" gap={3} wrap="wrap">
+              <Text type="body" weight="medium">
+                Desktop host disconnected — restart Saathi.cmd to resume executing tasks.
+              </Text>
+              <Badge label="Host offline" variant="warning" />
+            </HStack>
+          </Card>
+        )}
+
+        {hasNativeBridge() && hostReachable && (state.brainNote || (state.answerIsProblem && state.answer)) && (
+          <Card padding={4}>
+            <HStack justify="between" align="center" gap={3} wrap="wrap">
+              <Text type="supporting" color="secondary">
+                {state.answerIsProblem && state.answer ? state.answer : state.brainNote}
+              </Text>
+              <Badge label="Attention" variant="warning" />
+            </HStack>
+          </Card>
         )}
 
         {section === 'overview' && (
@@ -497,20 +591,29 @@ export default function App() {
                     variant="secondary"
                     icon={<RefreshCw size={14} strokeWidth={1.5} />}
                     isLoading={refreshingModels}
-                    onClick={() => loadModels(state.provider)}
+                    onClick={() => loadModels(state.provider, true)}
                   />
                 </HStack>
-                <TextInput
-                  label="Custom model ID"
-                  value={state.model}
-                  onChange={(v) => update({model: v})}
-                  description={
-                    state.provider === 'Groq'
-                      ? `${providerMeta.note} Frame width auto-capped at ${state.effectiveMaxFrameWidth ?? 960} px to stay inside Groq free-tier token limits.`
-                      : providerMeta.note
-                  }
-                  width={420}
-                />
+                {modelWarning && (
+                  <Text type="supporting" color="secondary">
+                    {modelWarning}
+                  </Text>
+                )}
+                <HStack gap={3} align="end" wrap="wrap">
+                  <TextInput
+                    label="Custom model ID"
+                    value={customModelDraft}
+                    onChange={(v) => setCustomModelDraft(v)}
+                    onEnter={applyCustomModel}
+                    description={
+                      state.provider === 'Groq'
+                        ? `${providerMeta.note} Frame width auto-capped at ${state.effectiveMaxFrameWidth ?? 960} px to stay inside Groq free-tier token limits.`
+                        : providerMeta.note
+                    }
+                    width={420}
+                  />
+                  <Button label="Apply" variant="secondary" onClick={applyCustomModel} />
+                </HStack>
                 {providerMeta.keyAccount && (
                   <>
                     <Divider />
@@ -912,8 +1015,16 @@ export default function App() {
                     variant="secondary"
                     icon={<Copy size={15} strokeWidth={1.5} />}
                     onClick={() => {
-                      sendToHost('copyDiagnostics');
-                      flash(hasNativeBridge() ? 'Diagnostics copied' : 'Run Saathi.cmd for full diagnostics');
+                      void sendToHost('copyDiagnostics').then((res) => {
+                        flash(
+                          res.ok
+                            ? 'Diagnostics copied'
+                            : hasNativeBridge()
+                              ? res.error ?? 'Could not copy diagnostics'
+                              : 'Run Saathi.cmd for full diagnostics',
+                          res.ok ? 'info' : 'warning',
+                        );
+                      });
                     }}
                   />
                   <Button

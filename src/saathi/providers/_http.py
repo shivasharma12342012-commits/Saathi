@@ -199,4 +199,10 @@ async def post_json(
             status=resp.status_code,
             retry_after=parse_retry_after(resp.headers.get("retry-after")),
         )
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise ProviderError(
+            f"Invalid JSON from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",
+            status=resp.status_code,
+        ) from exc

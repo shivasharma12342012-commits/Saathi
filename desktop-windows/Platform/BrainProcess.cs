@@ -44,23 +44,20 @@ public sealed class BrainProcess : IDisposable
         try
         {
             using var client = new TcpClient();
-            var ar = client.BeginConnect(host, port, null, null);
-            bool ok = ar.AsyncWaitHandle.WaitOne(timeoutMs);
-            if (!ok) return false;
-            client.EndConnect(ar);
-            return true;
+            using var cts = new CancellationTokenSource(timeoutMs);
+            return client.ConnectAsync(host, port, cts.Token).AsTask().Wait(timeoutMs + 50) && client.Connected;
         }
         catch { return false; }
     }
 
-    public static int FindFreePort(string host, int preferredPort, int maxAttempts = 10)
+    public static int FindFreePort(string host, int preferredPort, int maxAttempts = 25)
     {
         var ip = IPAddress.TryParse(host, out var parsed) ? parsed : IPAddress.Loopback;
         for (int i = 0; i < maxAttempts; i++)
         {
             int p = preferredPort + i;
             if (p > 65535) break;
-            if (IsPortOpen(host, p, 150)) continue;
+            if (IsPortOpen(host, p, 120)) continue;
             try
             {
                 var l = new TcpListener(ip, p);
@@ -70,7 +67,18 @@ public sealed class BrainProcess : IDisposable
             }
             catch { }
         }
-        return preferredPort;
+        try
+        {
+            var ephemeral = new TcpListener(ip, 0);
+            ephemeral.Start();
+            int assigned = ((IPEndPoint)ephemeral.LocalEndpoint).Port;
+            ephemeral.Stop();
+            return assigned;
+        }
+        catch
+        {
+            return preferredPort;
+        }
     }
 
     public async Task<(bool Ok, string Url, string? Error)> StartAsync(

@@ -29,7 +29,17 @@ public partial class App : System.Windows.Application
         DispatcherUnhandledException += (_, args) =>
         {
             args.Handled = true;
-            LogCrash(args.Exception);
+            LogCrash("Dispatcher", args.Exception);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception ex)
+                LogCrash("AppDomain", ex);
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            args.SetObserved();
+            LogCrash("UnobservedTask", args.Exception);
         };
 
         var cliArgs = e.Args;
@@ -76,10 +86,13 @@ public partial class App : System.Windows.Application
         _state.ShowDisclosureRequested = () => Dispatcher.BeginInvoke(OpenDisclosure);
         _state.RunOnboardingRequested = () => Dispatcher.BeginInvoke(OpenOnboarding);
 
-        _overlay.Show();
-        _state.StartInputMonitor();
+        try { _overlay.Show(); }
+        catch (Exception ex) { LogCrash("OverlayShow", ex); }
+        try { _state.StartInputMonitor(); }
+        catch (Exception ex) { LogCrash("InputMonitor", ex); }
 
-        await _state.PickFirstModelAsync();
+        try { await _state.PickFirstModelAsync(); }
+        catch (Exception ex) { LogCrash("PickFirstModel", ex); }
         if (!_state.Onboarded)
         {
             OpenOnboarding();
@@ -139,13 +152,14 @@ public partial class App : System.Windows.Application
         _onboarding.Show();
     }
 
-    private static void LogCrash(Exception ex)
+    internal static void LogCrash(string scope, Exception ex)
     {
         try
         {
             Directory.CreateDirectory(SettingsStore.LogsDir);
+            var msg = BrainLaunch.Redact(ex.ToString(), SecretStore.AllSecrets());
             File.AppendAllText(Path.Combine(SettingsStore.LogsDir, "app-errors.log"),
-                $"[{DateTimeOffset.UtcNow:O}] {ex}\n\n");
+                $"[{DateTimeOffset.UtcNow:O}] [{scope}] {msg}\n\n");
         }
         catch { }
     }
@@ -282,6 +296,55 @@ public partial class App : System.Windows.Application
             Assert(SecretStore.Read(testAcc) == "test-secret-value-123", "SecretStore.Read");
             Assert(SecretStore.Delete(testAcc), "SecretStore.Delete");
             Assert(!SecretStore.Has(testAcc), "SecretStore.Has false after delete");
+            Assert(!SecretStore.Save("", "nope") && SecretStore.Read("") == null, "SecretStore rejects blank account");
+
+            // 5b. Storage atomicity, corrupt-file backup, port collision avoidance, ModelCatalog & ControlCenterServer auth
+            var tmpTestDir = Path.Combine(Path.GetTempPath(), $"saathi-selftest-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tmpTestDir);
+            try
+            {
+                var atomicPath = Path.Combine(tmpTestDir, "settings.json");
+                await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+                    SettingsStore.WriteAtomic(atomicPath, $"{{\"n\":{i}}}"))));
+                Assert(File.Exists(atomicPath), "SettingsStore.WriteAtomic handles concurrent writes");
+                File.WriteAllText(atomicPath, "{not-valid-json");
+                var recovered = SettingsStore.LoadSettings(atomicPath);
+                Assert(recovered.Provider == "Demo" && File.Exists(atomicPath + ".corrupt"), "SettingsStore backs up corrupt JSON and returns defaults");
+            }
+            finally
+            {
+                try { Directory.Delete(tmpTestDir, recursive: true); } catch { }
+            }
+
+            var groqModels = ModelCatalog.CuratedFor("Groq");
+            Assert(groqModels.Count > 0 && groqModels[0].Id == "meta-llama/llama-4-scout-17b-16e-instruct", "ModelCatalog Groq default is Llama 4 Scout");
+
+            using (var blocker = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+            {
+                blocker.Start();
+                int busyPort = ((System.Net.IPEndPoint)blocker.LocalEndpoint).Port;
+                int freePort = BrainProcess.FindFreePort("127.0.0.1", busyPort);
+                Assert(freePort != busyPort, $"BrainProcess.FindFreePort avoids busy port {busyPort} -> {freePort}");
+            }
+
+            using (var testState = new AppState(isolated: true))
+            using (var server = new ControlCenterServer(testState))
+            {
+                if (server.EnsureStarted(out var ccUrl))
+                {
+                    var uri = new Uri(ccUrl);
+                    var origin = $"{uri.Scheme}://{uri.Authority}";
+                    using var http = new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler { UseProxy = false });
+                    var healthResp = await http.GetAsync($"{origin}/api/health");
+                    Assert(healthResp.IsSuccessStatusCode, "ControlCenterServer /api/health returns 200");
+                    var unauthResp = await http.GetAsync($"{origin}/api/state");
+                    Assert(unauthResp.StatusCode == System.Net.HttpStatusCode.Forbidden, "ControlCenterServer /api/state rejects missing token");
+                }
+                else
+                {
+                    Log("SKIP: ControlCenterServer self-test (ui-web/dist not found)");
+                }
+            }
 
             // 6. Real UI Automation privacy test against a live WPF window with a PasswordBox
             var testWin = new Window { Title = "SaathiUiaFixture", Width = 320, Height = 200, Left = -3000, Top = -3000, ShowInTaskbar = false };

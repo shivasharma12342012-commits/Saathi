@@ -24,14 +24,17 @@ public partial class OnboardingWindow : Window
         _ = RefreshModelsAsync(_state.Provider);
         SpeakRepliesCheck.IsChecked = _state.VoiceOn;
         VoiceLocalCheck.IsChecked = _state.VoiceLocal;
-        _state.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(AppState.FirstLookStatus))
-                Dispatcher.BeginInvoke(() => FirstLookResult.Text = _state.FirstLookStatus);
-        };
+        _state.PropertyChanged += OnStatePropertyChanged;
+        Closed += (_, _) => _state.PropertyChanged -= OnStatePropertyChanged;
         _initializing = false;
         UpdateProviderUI();
         RenderStep();
+    }
+
+    private void OnStatePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AppState.FirstLookStatus) && IsLoaded)
+            _ = Dispatcher.BeginInvoke(() => { if (IsLoaded) FirstLookResult.Text = _state.FirstLookStatus; });
     }
 
     private void RenderStep()
@@ -110,9 +113,10 @@ public partial class OnboardingWindow : Window
     private async Task RefreshModelsAsync(string providerName)
     {
         var live = await ModelCatalog.FetchAsync(providerName, SecretStore.Read);
-        Dispatcher.Invoke(() =>
+        if (!IsLoaded) return;
+        _ = Dispatcher.BeginInvoke(() =>
         {
-            if (string.Equals(_state.Provider, providerName, StringComparison.OrdinalIgnoreCase))
+            if (IsLoaded && string.Equals(_state.Provider, providerName, StringComparison.OrdinalIgnoreCase))
                 PopulateModelList(providerName, _state.Model, live);
         });
     }

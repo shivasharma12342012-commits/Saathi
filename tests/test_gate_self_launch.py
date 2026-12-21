@@ -31,7 +31,7 @@ DENY = [
     "SAATHI run --LIVE --YES-LIVE --text hi",
     "uvx saathi run --live --yes-live --text hi",
     "~/.local/bin/saathi run --live --yes-live --text hi",
-    "fr''eefall run --live --yes-live --text hi",
+    "sa''athi run --live --yes-live --text hi",
     "cd ~; saathi run --live --yes-live --text hi",
     "true && saathi run --live --no-confirm --text hi",
     "saathi-client connect --mode drive --confirmations off",

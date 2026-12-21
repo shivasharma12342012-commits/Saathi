@@ -37,6 +37,10 @@ export interface TaskItem {
 export interface HostState {
   connected: boolean;
   statusText: string;
+  brainNote?: string | null;
+  lastProblem?: string | null;
+  answer?: string | null;
+  answerIsProblem?: boolean;
   mode: InputMode;
   preset: SpeedPreset;
   provider: string;
@@ -79,6 +83,13 @@ export const PROVIDERS = [
 export interface ModelOption {
   id: string;
   label: string;
+}
+
+export interface ModelFetchResponse {
+  provider: string;
+  models: ModelOption[];
+  source: string;
+  warning?: string | null;
 }
 
 export const CURATED_MODELS: Record<string, ModelOption[]> = {

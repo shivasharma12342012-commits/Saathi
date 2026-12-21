@@ -68,6 +68,7 @@ public static class SettingsStore
     public static string MemoryPath => Path.Combine(SaathiHomeDir, "memory.json");
 
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+    private static readonly object WriteGate = new();
 
     public static AppSettingsData LoadSettings(string? path = null)
     {
@@ -80,7 +81,10 @@ public static class SettingsStore
                 if (data != null) return data;
             }
         }
-        catch { }
+        catch
+        {
+            BackupCorruptFile(p);
+        }
         return new AppSettingsData();
     }
 
@@ -101,7 +105,10 @@ public static class SettingsStore
                 if (list != null) return list;
             }
         }
-        catch { }
+        catch
+        {
+            BackupCorruptFile(p);
+        }
         return [];
     }
 
@@ -109,6 +116,16 @@ public static class SettingsStore
     {
         var p = path ?? HistoryPath;
         WriteAtomic(p, JsonSerializer.Serialize(tasks.Take(200).ToList(), JsonOpts));
+    }
+
+    private static void BackupCorruptFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Copy(path, path + ".corrupt", overwrite: true);
+        }
+        catch { }
     }
 
     public static string BuildMemoryContext(IEnumerable<TaskRecord> tasks, IEnumerable<string> preferences)
@@ -124,10 +141,21 @@ public static class SettingsStore
 
     public static void WriteAtomic(string path, string content)
     {
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, content);
-        File.Move(tmp, path, overwrite: true);
+        lock (WriteGate)
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(tmp, content);
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
     }
 }

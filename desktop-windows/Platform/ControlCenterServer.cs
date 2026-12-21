@@ -51,9 +51,11 @@ public sealed class ControlCenterServer : IDisposable
         var dist = FindUiDist();
         if (dist == null)
         {
+            App.LogCrash("ControlCenter", new DirectoryNotFoundException("ui-web/dist/index.html not found. Run Setup.cmd to build the Control Center."));
             url = "";
             return false;
         }
+        Exception? lastErr = null;
         for (int p = 14200; p < 14220; p++)
         {
             try
@@ -68,8 +70,9 @@ public sealed class ControlCenterServer : IDisposable
                 url = $"http://127.0.0.1:{p}/?t={_token}";
                 return true;
             }
-            catch { }
+            catch (Exception ex) { lastErr = ex; }
         }
+        if (lastErr != null) App.LogCrash("ControlCenter", lastErr);
         url = "";
         return false;
     }
@@ -127,48 +130,70 @@ public sealed class ControlCenterServer : IDisposable
             res.Headers["X-Frame-Options"] = "DENY";
 
             var path = req.Url?.AbsolutePath ?? "/";
+            if (path == "/api/health" && req.HttpMethod == "GET")
+            {
+                await WriteJsonAsync(res, 200, JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    connected = _state.Status.Kind == ConnectionKind.Connected,
+                    status = _state.StatusText
+                }, JsonOpts));
+                return;
+            }
             if (path == "/api/models" && req.HttpMethod == "GET")
             {
-                if (!ValidToken(req)) { res.StatusCode = 403; res.Close(); return; }
+                if (!ValidToken(req)) { await WriteJsonAsync(res, 403, "{\"ok\":false,\"error\":\"Forbidden\"}"); return; }
                 var prov = req.QueryString["provider"] ?? _state.Provider;
-                var models = await ModelCatalog.FetchAsync(prov, SecretStore.Read);
-                var json = JsonSerializer.Serialize(new { provider = prov, models }, JsonOpts);
-                var bytes = Encoding.UTF8.GetBytes(json);
-                res.ContentType = "application/json; charset=utf-8";
-                res.ContentLength64 = bytes.Length;
-                await res.OutputStream.WriteAsync(bytes);
-                res.Close();
+                bool refresh = req.QueryString["refresh"] == "1";
+                var fetched = await ModelCatalog.FetchDetailedAsync(prov, SecretStore.Read, forceRefresh: refresh);
+                var json = JsonSerializer.Serialize(new
+                {
+                    provider = prov,
+                    models = fetched.Models,
+                    source = fetched.Source,
+                    warning = fetched.Warning
+                }, JsonOpts);
+                await WriteJsonAsync(res, 200, json);
                 return;
             }
             if (path == "/api/state" && req.HttpMethod == "GET")
             {
-                if (!ValidToken(req)) { res.StatusCode = 403; res.Close(); return; }
-                var json = BuildStateJson();
-                var bytes = Encoding.UTF8.GetBytes(json);
-                res.ContentType = "application/json; charset=utf-8";
-                res.ContentLength64 = bytes.Length;
-                await res.OutputStream.WriteAsync(bytes);
-                res.Close();
+                if (!ValidToken(req)) { await WriteJsonAsync(res, 403, "{\"ok\":false,\"error\":\"Forbidden\"}"); return; }
+                await WriteJsonAsync(res, 200, BuildStateJson());
                 return;
             }
             if (path == "/api/action" && req.HttpMethod == "POST")
             {
-                if (!ValidToken(req)) { res.StatusCode = 403; res.Close(); return; }
+                if (!ValidToken(req)) { await WriteJsonAsync(res, 403, "{\"ok\":false,\"error\":\"Forbidden\"}"); return; }
                 using var sr = new StreamReader(req.InputStream, Encoding.UTF8);
                 var body = await sr.ReadToEndAsync();
-                using var doc = JsonDocument.Parse(body);
-                var root = doc.RootElement.Clone();
-                System.Windows.Application.Current?.Dispatcher.Invoke(() => HandleAction(root));
-                var ok = Encoding.UTF8.GetBytes("{\"ok\":true}");
-                res.ContentType = "application/json; charset=utf-8";
-                res.ContentLength64 = ok.Length;
-                await res.OutputStream.WriteAsync(ok);
-                res.Close();
+                JsonElement root;
+                try
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    root = doc.RootElement.Clone();
+                }
+                catch (JsonException jex)
+                {
+                    await WriteJsonAsync(res, 400, JsonSerializer.Serialize(new { ok = false, error = $"Invalid JSON: {jex.Message}" }, JsonOpts));
+                    return;
+                }
+                string? actionErr = null;
+                var app = System.Windows.Application.Current;
+                if (app?.Dispatcher != null)
+                    actionErr = app.Dispatcher.Invoke(() => HandleAction(root));
+                else
+                    actionErr = "Desktop host is shutting down.";
+                if (actionErr != null)
+                    await WriteJsonAsync(res, 400, JsonSerializer.Serialize(new { ok = false, error = actionErr }, JsonOpts));
+                else
+                    await WriteJsonAsync(res, 200, "{\"ok\":true}");
                 return;
             }
 
             // Static file serving confined strictly inside distRoot
-            var rel = path == "/" ? "index.html" : path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
+            var decodedPath = Uri.UnescapeDataString(path);
+            var rel = decodedPath == "/" ? "index.html" : decodedPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
             var full = Path.GetFullPath(Path.Combine(distRoot, rel));
             var rootFull = Path.GetFullPath(distRoot) + Path.DirectorySeparatorChar;
             if (!full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
@@ -180,10 +205,21 @@ public sealed class ControlCenterServer : IDisposable
             await res.OutputStream.WriteAsync(data);
             res.Close();
         }
-        catch
+        catch (Exception ex)
         {
-            try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch { }
+            App.LogCrash("ControlCenterRequest", ex);
+            try { await WriteJsonAsync(ctx.Response, 500, "{\"ok\":false,\"error\":\"Internal host error\"}"); } catch { }
         }
+    }
+
+    private static async Task WriteJsonAsync(HttpListenerResponse res, int statusCode, string json)
+    {
+        var bytes = Encoding.UTF8.GetBytes(json);
+        res.StatusCode = statusCode;
+        res.ContentType = "application/json; charset=utf-8";
+        res.ContentLength64 = bytes.Length;
+        await res.OutputStream.WriteAsync(bytes);
+        res.Close();
     }
 
     private bool ValidToken(HttpListenerRequest req)
@@ -202,6 +238,10 @@ public sealed class ControlCenterServer : IDisposable
         {
             connected = _state.Status.Kind == ConnectionKind.Connected,
             statusText = _state.StatusText,
+            brainNote = _state.BrainNote,
+            lastProblem = _state.LastProblem,
+            answer = _state.Answer,
+            answerIsProblem = _state.AnswerIsProblem,
             mode = _state.EffectiveMode.ToWire(),
             preset = _state.SpeedPreset,
             provider = _state.Provider,
@@ -254,73 +294,107 @@ public sealed class ControlCenterServer : IDisposable
         return JsonSerializer.Serialize(state, JsonOpts);
     }
 
-    private void HandleAction(JsonElement root)
+    private string? HandleAction(JsonElement root)
     {
-        if (!root.TryGetProperty("type", out var tProp)) return;
-        switch (tProp.GetString())
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var tProp) || tProp.ValueKind != JsonValueKind.String)
+            return "Missing action type.";
+        try
         {
-            case "ask":
-                if (root.TryGetProperty("text", out var txt)) _state.Ask(txt.GetString() ?? "");
-                break;
-            case "stop":
-                _state.StopEverything();
-                break;
-            case "saveKey":
-                if (root.TryGetProperty("account", out var acc) && root.TryGetProperty("value", out var val))
-                    _state.SaveApiKey(acc.GetString() ?? "", val.GetString() ?? "");
-                break;
-            case "deleteKey":
-                if (root.TryGetProperty("account", out var dacc))
-                    SecretStore.Delete(dacc.GetString() ?? "");
-                break;
-            case "saveRoutine":
-                if (root.TryGetProperty("routine", out var rEl))
-                {
-                    var item = JsonSerializer.Deserialize<RoutineRecord>(rEl.GetRawText(), JsonOpts);
-                    if (item != null && !string.IsNullOrWhiteSpace(item.Name) && !string.IsNullOrWhiteSpace(item.Prompt))
-                        _state.SaveRoutine(item);
-                }
-                break;
-            case "deleteRoutine":
-                if (root.TryGetProperty("id", out var rid)) _state.DeleteRoutine(rid.GetString() ?? "");
-                break;
-            case "runRoutine":
-                if (root.TryGetProperty("routine", out var rrEl))
-                {
-                    var item = JsonSerializer.Deserialize<RoutineRecord>(rrEl.GetRawText(), JsonOpts);
-                    if (item != null)
+            switch (tProp.GetString())
+            {
+                case "ask":
+                    if (root.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
                     {
-                        _state.SpeedPreset = item.Preset;
-                        _state.Mode = InputModeExt.Parse(item.Mode);
-                        _state.Ask(item.Prompt);
+                        var q = txt.GetString() ?? "";
+                        if (string.IsNullOrWhiteSpace(q)) return "Empty request.";
+                        _state.Ask(q);
                     }
-                }
-                break;
-            case "testVoice":
-                _state.PlayTestReply();
-                break;
-            case "copyDiagnostics":
-                try { System.Windows.Clipboard.SetText(_state.BuildDiagnosticReport()); } catch { }
-                break;
-            case "openOnboarding":
-                _state.RunOnboardingRequested?.Invoke();
-                break;
-            case "update":
-                if (root.TryGetProperty("provider", out var pr) && pr.GetString() is { Length: > 0 } pn) _state.Provider = pn;
-                if (root.TryGetProperty("model", out var mo) && mo.GetString() is { } mn) _state.Model = mn;
-                if (root.TryGetProperty("preset", out var ps) && ps.GetString() is { } psn) _state.SpeedPreset = psn;
-                if (root.TryGetProperty("mode", out var md) && md.GetString() is { } mdn) _state.Mode = InputModeExt.Parse(mdn);
-                if (root.TryGetProperty("speechModel", out var sm)) _state.SpeechModel = sm.GetString() ?? "";
-                if (root.TryGetProperty("voiceLocal", out var vl)) _state.VoiceLocal = vl.GetBoolean();
-                if (root.TryGetProperty("voiceLanguage", out var vg)) _state.VoiceLanguage = vg.GetString() ?? "";
-                if (root.TryGetProperty("voiceOn", out var vo)) _state.VoiceOn = vo.GetBoolean();
-                if (root.TryGetProperty("confirmRisky", out var cr)) _state.ConfirmRisky = cr.GetBoolean();
-                if (root.TryGetProperty("driveConsent", out var dc)) _state.DriveConsent = dc.GetBoolean();
-                if (root.TryGetProperty("showBuddy", out var sb)) _state.ShowBuddy = sb.GetBoolean();
-                if (root.TryGetProperty("drawingOn", out var dw)) _state.DrawingOn = dw.GetBoolean();
-                if (root.TryGetProperty("memoryEnabled", out var me)) _state.MemoryEnabled = me.GetBoolean();
-                if (root.TryGetProperty("appNotesEnabled", out var an)) _state.AppNotesEnabled = an.GetBoolean();
-                break;
+                    else return "Missing text.";
+                    break;
+                case "stop":
+                    _state.StopEverything();
+                    break;
+                case "saveKey":
+                    if (root.TryGetProperty("account", out var acc) && acc.ValueKind == JsonValueKind.String &&
+                        root.TryGetProperty("value", out var val) && val.ValueKind == JsonValueKind.String)
+                    {
+                        if (!_state.SaveApiKey(acc.GetString() ?? "", val.GetString() ?? ""))
+                            return "Could not save API key to Windows Credential Manager.";
+                    }
+                    else return "Missing key account or value.";
+                    break;
+                case "deleteKey":
+                    if (root.TryGetProperty("account", out var dacc) && dacc.ValueKind == JsonValueKind.String)
+                    {
+                        SecretStore.Delete(dacc.GetString() ?? "");
+                        ModelCatalog.ClearCache();
+                    }
+                    break;
+                case "saveRoutine":
+                    if (root.TryGetProperty("routine", out var rEl) && rEl.ValueKind == JsonValueKind.Object)
+                    {
+                        var item = JsonSerializer.Deserialize<RoutineRecord>(rEl.GetRawText(), JsonOpts);
+                        if (item != null && !string.IsNullOrWhiteSpace(item.Name) && !string.IsNullOrWhiteSpace(item.Prompt))
+                            _state.SaveRoutine(item);
+                        else return "Routine requires a name and instructions.";
+                    }
+                    break;
+                case "deleteRoutine":
+                    if (root.TryGetProperty("id", out var rid) && rid.ValueKind == JsonValueKind.String)
+                        _state.DeleteRoutine(rid.GetString() ?? "");
+                    break;
+                case "runRoutine":
+                    if (root.TryGetProperty("routine", out var rrEl) && rrEl.ValueKind == JsonValueKind.Object)
+                    {
+                        var item = JsonSerializer.Deserialize<RoutineRecord>(rrEl.GetRawText(), JsonOpts);
+                        if (item != null && !string.IsNullOrWhiteSpace(item.Prompt))
+                        {
+                            _state.SpeedPreset = item.Preset;
+                            _state.Mode = InputModeExt.Parse(item.Mode);
+                            _state.Ask(item.Prompt);
+                        }
+                    }
+                    break;
+                case "testVoice":
+                    _state.PlayTestReply();
+                    break;
+                case "copyDiagnostics":
+                    try { System.Windows.Clipboard.SetText(_state.BuildDiagnosticReport()); }
+                    catch (Exception ex) { return $"Could not copy diagnostics: {ex.Message}"; }
+                    break;
+                case "openOnboarding":
+                    _state.RunOnboardingRequested?.Invoke();
+                    break;
+                case "update":
+                    var prevProv = _state.Provider;
+                    var prevModel = _state.Model;
+                    if (root.TryGetProperty("provider", out var pr) && pr.ValueKind == JsonValueKind.String && pr.GetString() is { Length: > 0 } pn) _state.Provider = pn;
+                    if (root.TryGetProperty("model", out var mo) && mo.ValueKind == JsonValueKind.String && mo.GetString() is { } mn) _state.Model = mn;
+                    if (root.TryGetProperty("preset", out var ps) && ps.ValueKind == JsonValueKind.String && ps.GetString() is { } psn) _state.SpeedPreset = psn;
+                    if (root.TryGetProperty("mode", out var md) && md.ValueKind == JsonValueKind.String && md.GetString() is { } mdn) _state.Mode = InputModeExt.Parse(mdn);
+                    if (root.TryGetProperty("speechModel", out var sm) && sm.ValueKind == JsonValueKind.String) _state.SpeechModel = sm.GetString() ?? "";
+                    if (root.TryGetProperty("voiceLocal", out var vl) && vl.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.VoiceLocal = vl.GetBoolean();
+                    if (root.TryGetProperty("voiceLanguage", out var vg) && vg.ValueKind == JsonValueKind.String) _state.VoiceLanguage = vg.GetString() ?? "";
+                    if (root.TryGetProperty("voiceOn", out var vo) && vo.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.VoiceOn = vo.GetBoolean();
+                    if (root.TryGetProperty("confirmRisky", out var cr) && cr.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.ConfirmRisky = cr.GetBoolean();
+                    if (root.TryGetProperty("driveConsent", out var dc) && dc.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.DriveConsent = dc.GetBoolean();
+                    if (root.TryGetProperty("showBuddy", out var sb) && sb.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.ShowBuddy = sb.GetBoolean();
+                    if (root.TryGetProperty("drawingOn", out var dw) && dw.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.DrawingOn = dw.GetBoolean();
+                    if (root.TryGetProperty("memoryEnabled", out var me) && me.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.MemoryEnabled = me.GetBoolean();
+                    if (root.TryGetProperty("appNotesEnabled", out var an) && an.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.AppNotesEnabled = an.GetBoolean();
+                    if (!string.Equals(prevProv, _state.Provider, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(prevModel, _state.Model, StringComparison.Ordinal))
+                    {
+                        _ = _state.RestartBrainIfRunningAsync();
+                    }
+                    break;
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("ControlCenterAction", ex);
+            return ex.Message;
         }
     }
 

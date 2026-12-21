@@ -47,7 +47,8 @@ public static class SecretStore
 
     public static bool Save(string account, string secret)
     {
-        var value = secret.Trim();
+        if (string.IsNullOrWhiteSpace(account)) return false;
+        var value = (secret ?? "").Trim();
         if (string.IsNullOrEmpty(value)) return false;
         var bytes = Encoding.UTF8.GetBytes(value);
         var blob = Marshal.AllocHGlobal(bytes.Length);
@@ -75,6 +76,7 @@ public static class SecretStore
 
     public static string? Read(string account)
     {
+        if (string.IsNullOrWhiteSpace(account)) return null;
         if (!CredReadW(Target(account), CredTypeGeneric, 0, out var ptr))
             return null;
         try
@@ -93,7 +95,8 @@ public static class SecretStore
 
     public static bool Has(string account) => !string.IsNullOrEmpty(Read(account));
 
-    public static bool Delete(string account) => CredDeleteW(Target(account), CredTypeGeneric, 0);
+    public static bool Delete(string account) =>
+        !string.IsNullOrWhiteSpace(account) && CredDeleteW(Target(account), CredTypeGeneric, 0);
 
     public static Dictionary<string, string> ReadMany(IEnumerable<string> accounts)
     {

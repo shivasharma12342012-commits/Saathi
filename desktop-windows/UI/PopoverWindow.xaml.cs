@@ -15,8 +15,15 @@ public partial class PopoverWindow : Window
         _state = state;
         LogoMark.Data = AppTheme.CreateSaathiMarkGeometry(18);
         LogoMark.Fill = AppTheme.Canopy;
-        _state.PropertyChanged += (_, _) => Dispatcher.BeginInvoke(Refresh);
+        _state.PropertyChanged += OnStateChanged;
+        Closed += (_, _) => _state.PropertyChanged -= OnStateChanged;
         Refresh();
+    }
+
+    private void OnStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (!Dispatcher.HasShutdownStarted)
+            _ = Dispatcher.BeginInvoke(Refresh);
     }
 
     public void Refresh()

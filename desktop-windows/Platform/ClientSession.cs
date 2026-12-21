@@ -243,84 +243,91 @@ public sealed class ClientSession : IDisposable
         // Ignore everything else until mutual owner verification completes.
         if (!MayTalk) return;
 
-        switch (type)
+        try
         {
-            case "computer.label.updated":
-                var lbl = data.Deserialize<LabelUpdated>(Protocol.JsonOptions);
-                if (lbl != null)
-                {
-                    if (lbl.Label is "Listening" or "Paused") ReleaseAllHeld();
-                    OnLabel?.Invoke(lbl);
-                }
-                break;
+            switch (type)
+            {
+                case "computer.label.updated":
+                    var lbl = data.Deserialize<LabelUpdated>(Protocol.JsonOptions);
+                    if (lbl != null)
+                    {
+                        if (lbl.Label is "Listening" or "Paused") ReleaseAllHeld();
+                        OnLabel?.Invoke(lbl);
+                    }
+                    break;
 
-            case "task.updated":
-                var task = data.Deserialize<TaskUpdated>(Protocol.JsonOptions);
-                if (task != null) OnTask?.Invoke(task);
-                break;
+                case "task.updated":
+                    var task = data.Deserialize<TaskUpdated>(Protocol.JsonOptions);
+                    if (task != null) OnTask?.Invoke(task);
+                    break;
 
-            case "clock.report":
-                var clk = data.Deserialize<ClockReport>(Protocol.JsonOptions);
-                if (clk != null) OnClock?.Invoke(clk);
-                break;
+                case "clock.report":
+                    var clk = data.Deserialize<ClockReport>(Protocol.JsonOptions);
+                    if (clk != null) OnClock?.Invoke(clk);
+                    break;
 
-            case "say":
-                var say = data.Deserialize<SayEvent>(Protocol.JsonOptions);
-                if (say != null)
-                {
-                    _speaker?.Speak(say.Text);
-                    OnSay?.Invoke(say.Text);
-                }
-                break;
+                case "say":
+                    var say = data.Deserialize<SayEvent>(Protocol.JsonOptions);
+                    if (say != null)
+                    {
+                        _speaker?.Speak(say.Text);
+                        OnSay?.Invoke(say.Text);
+                    }
+                    break;
 
-            case "confirm.request":
-                var req = data.Deserialize<ConfirmRequest>(Protocol.JsonOptions);
-                if (req != null) OnConfirmRequest?.Invoke(req);
-                break;
+                case "confirm.request":
+                    var req = data.Deserialize<ConfirmRequest>(Protocol.JsonOptions);
+                    if (req != null) OnConfirmRequest?.Invoke(req);
+                    break;
 
-            case "ink.draw":
-                var ink = data.Deserialize<InkDraw>(Protocol.JsonOptions);
-                if (ink != null) OnInkDraw?.Invoke(ink);
-                break;
+                case "ink.draw":
+                    var ink = data.Deserialize<InkDraw>(Protocol.JsonOptions);
+                    if (ink != null) OnInkDraw?.Invoke(ink);
+                    break;
 
-            case "computer.safety.started":
-                var ss = data.Deserialize<SafetyEvent>(Protocol.JsonOptions);
-                if (ss != null) OnSafety?.Invoke(ss, false);
-                break;
+                case "computer.safety.started":
+                    var ss = data.Deserialize<SafetyEvent>(Protocol.JsonOptions);
+                    if (ss != null) OnSafety?.Invoke(ss, false);
+                    break;
 
-            case "computer.safety.finished":
-                var sf = data.Deserialize<SafetyEvent>(Protocol.JsonOptions);
-                if (sf != null) OnSafety?.Invoke(sf, true);
-                break;
+                case "computer.safety.finished":
+                    var sf = data.Deserialize<SafetyEvent>(Protocol.JsonOptions);
+                    if (sf != null) OnSafety?.Invoke(sf, true);
+                    break;
 
-            case "live.state":
-                var ls = data.Deserialize<LiveState>(Protocol.JsonOptions);
-                if (ls != null) OnLiveState?.Invoke(ls);
-                break;
+                case "live.state":
+                    var ls = data.Deserialize<LiveState>(Protocol.JsonOptions);
+                    if (ls != null) OnLiveState?.Invoke(ls);
+                    break;
 
-            case "live.transcript":
-                var lt = data.Deserialize<LiveTranscript>(Protocol.JsonOptions);
-                if (lt != null) OnLiveTranscript?.Invoke(lt);
-                break;
+                case "live.transcript":
+                    var lt = data.Deserialize<LiveTranscript>(Protocol.JsonOptions);
+                    if (lt != null) OnLiveTranscript?.Invoke(lt);
+                    break;
 
-            case "live.activity":
-                var la = data.Deserialize<LiveActivity>(Protocol.JsonOptions);
-                if (la != null)
-                {
-                    if (la.Interrupted == true) _voiceOut.Flush();
-                    OnLiveActivity?.Invoke(la);
-                }
-                break;
+                case "live.activity":
+                    var la = data.Deserialize<LiveActivity>(Protocol.JsonOptions);
+                    if (la != null)
+                    {
+                        if (la.Interrupted == true) _voiceOut.Flush();
+                        OnLiveActivity?.Invoke(la);
+                    }
+                    break;
 
-            case "ax.query":
-                var aq = data.Deserialize<AxQuery>(Protocol.JsonOptions);
-                if (aq != null) await HandleAxQueryAsync(aq, ct);
-                break;
+                case "ax.query":
+                    var aq = data.Deserialize<AxQuery>(Protocol.JsonOptions);
+                    if (aq != null) await HandleAxQueryAsync(aq, ct);
+                    break;
 
-            case "computer.commands":
-                var ce = data.Deserialize<CommandsEvent>(Protocol.JsonOptions);
-                if (ce != null) _ = Task.Run(() => RunCommandsAsync(ce, ct), ct);
-                break;
+                case "computer.commands":
+                    var ce = data.Deserialize<CommandsEvent>(Protocol.JsonOptions);
+                    if (ce != null) _ = Task.Run(() => RunCommandsAsync(ce, ct), ct);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            OnLog?.Invoke($"message '{type}' ignored: {ex.Message}");
         }
     }
 
@@ -336,7 +343,7 @@ public sealed class ClientSession : IDisposable
                     if (first)
                     {
                         var blank = ScreenCapture.MakeBlankFrame(1280, 720, NowTs);
-                        await SendFrameAsync(blank, ct);
+                        await SendFrameAsync(blank, null, ct);
                         first = false;
                     }
                     await Task.Delay(500, ct);
@@ -351,7 +358,7 @@ public sealed class ClientSession : IDisposable
                 var frame = _capture.Grab(display, BoundTarget, Config.MaxFrameWidth, capturedTs, pwRects, forceSend: first);
                 if (frame != null)
                 {
-                    await SendFrameAsync(frame, ct);
+                    await SendFrameAsync(frame, display, ct);
                     // Publish AX element table bound to this frame (both Private mode and active foreground app in Screen mode).
                     var nowTick = Environment.TickCount64;
                     if (Config.IsPrivate || nowTick - _lastAxTick >= 1200)
@@ -369,17 +376,15 @@ public sealed class ClientSession : IDisposable
         }
     }
 
-    private async Task SendFrameAsync(CapturedFrame frame, CancellationToken ct)
+    private async Task SendFrameAsync(CapturedFrame frame, DisplayInfo? display, CancellationToken ct)
     {
         uint seq = Interlocked.Increment(ref _frameSeq);
-        var displays = Config.BlankFrames
-            ? new DisplayInfo { Id = 1, WidthPt = frame.Width, HeightPt = frame.Height, Left = 0, Top = 0, WidthPx = frame.Width, HeightPx = frame.Height }
-            : _capture.ListDisplays().FirstOrDefault(d => d.Id == frame.DisplayId)
-              ?? new DisplayInfo { Id = frame.DisplayId, Left = (int)frame.Region[0], Top = (int)frame.Region[1], WidthPx = (int)frame.Region[2], HeightPx = (int)frame.Region[3] };
+        var displayInfo = display
+            ?? new DisplayInfo { Id = frame.DisplayId, Left = (int)frame.Region[0], Top = (int)frame.Region[1], WidthPx = (int)frame.Region[2], HeightPx = (int)frame.Region[3], WidthPt = frame.Width, HeightPt = frame.Height };
 
         lock (_frameMap)
         {
-            _frameMap[seq] = (displays, frame.Region, frame.Width, frame.Height);
+            _frameMap[seq] = (displayInfo, frame.Region, frame.Width, frame.Height);
             _latestFrame = _frameMap[seq];
             while (_frameMap.Count > 24)
             {
@@ -671,31 +676,39 @@ public sealed class ClientSession : IDisposable
     private async Task SendEventAsync(string type, object data, CancellationToken ct)
     {
         var ws = _ws;
-        if (ws is not { State: WebSocketState.Open }) return;
+        if (ws is not { State: WebSocketState.Open } || Stopped) return;
         var json = Protocol.EncodeEnvelope(type, SessionId, NowTs, data);
         var bytes = Encoding.UTF8.GetBytes(json);
-        await _sendLock.WaitAsync(ct);
+        bool locked = false;
         try
         {
+            await _sendLock.WaitAsync(ct);
+            locked = true;
             if (ws.State == WebSocketState.Open)
                 await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
         }
-        catch { }
-        finally { _sendLock.Release(); }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex) { OnLog?.Invoke($"send '{type}' failed: {ex.Message}"); }
+        finally { if (locked) try { _sendLock.Release(); } catch (ObjectDisposedException) { } }
     }
 
     private async Task SendBinaryAsync(byte[] payload, CancellationToken ct)
     {
         var ws = _ws;
-        if (ws is not { State: WebSocketState.Open }) return;
-        await _sendLock.WaitAsync(ct);
+        if (ws is not { State: WebSocketState.Open } || Stopped) return;
+        bool locked = false;
         try
         {
+            await _sendLock.WaitAsync(ct);
+            locked = true;
             if (ws.State == WebSocketState.Open)
                 await ws.SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Binary, true, ct);
         }
-        catch { }
-        finally { _sendLock.Release(); }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex) { OnLog?.Invoke($"send binary failed: {ex.Message}"); }
+        finally { if (locked) try { _sendLock.Release(); } catch (ObjectDisposedException) { } }
     }
 
     private void Disconnect(string reason)

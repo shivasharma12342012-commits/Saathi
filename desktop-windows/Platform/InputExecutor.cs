@@ -206,12 +206,14 @@ public sealed class InputExecutor
                 if (sc.Dy != 0)
                 {
                     short wheelY = (short)(-Math.Clamp(sc.Dy, -3600, 3600));
-                    Win32.PostMessageW(sh, Win32.WM_MOUSEWHEEL, (nuint)(((ushort)wheelY) << 16), lp);
+                    if (!Win32.PostMessageW(sh, Win32.WM_MOUSEWHEEL, (nuint)(((ushort)wheelY) << 16), lp))
+                        return PostBlocked();
                 }
                 if (sc.Dx != 0)
                 {
                     short wheelX = (short)Math.Clamp(sc.Dx, -3600, 3600);
-                    Win32.PostMessageW(sh, Win32.WM_MOUSEHWHEEL, (nuint)(((ushort)wheelX) << 16), lp);
+                    if (!Win32.PostMessageW(sh, Win32.WM_MOUSEHWHEEL, (nuint)(((ushort)wheelX) << 16), lp))
+                        return PostBlocked();
                 }
                 return new ExecOutcome(true, "pid-events");
 
@@ -220,9 +222,12 @@ public sealed class InputExecutor
                 if (targetHwnd == IntPtr.Zero) return new ExecOutcome(false, "noop", "off_target_window");
                 foreach (char ch in t.Text.Replace("\r\n", "\n"))
                 {
-                    if (ch == '\n') PostKey(targetHwnd, 0x0D);
-                    else if (ch == '\t') PostKey(targetHwnd, 0x09);
-                    else Win32.PostMessageW(targetHwnd, Win32.WM_CHAR, ch, 1);
+                    bool ok = ch == '\n'
+                        ? PostKey(targetHwnd, 0x0D)
+                        : ch == '\t'
+                            ? PostKey(targetHwnd, 0x09)
+                            : Win32.PostMessageW(targetHwnd, Win32.WM_CHAR, ch, 1);
+                    if (!ok) return PostBlocked();
                 }
                 return new ExecOutcome(true, "pid-events");
 
@@ -237,8 +242,7 @@ public sealed class InputExecutor
                     return new ExecOutcome(false, "noop", $"bad_command: unavailable key {p.Keys[0]}");
                 var kh = FindTargetFocusWindow(target);
                 if (kh == IntPtr.Zero) return new ExecOutcome(false, "noop", "off_target_window");
-                PostKey(kh, vk);
-                return new ExecOutcome(true, "pid-events");
+                return PostKey(kh, vk) ? new ExecOutcome(true, "pid-events") : PostBlocked();
 
             case MoveCmd:
                 return new ExecOutcome(true, "noop");
@@ -264,16 +268,10 @@ public sealed class InputExecutor
         };
         for (int i = 0; i < count; i++)
         {
-            if (i == 1 && btn == MouseButton.Left)
-            {
-                Win32.PostMessageW(h, Win32.WM_LBUTTONDBLCLK, wdown, lparam);
-                Win32.PostMessageW(h, up, 0, lparam);
-            }
-            else
-            {
-                Win32.PostMessageW(h, down, wdown, lparam);
-                Win32.PostMessageW(h, up, 0, lparam);
-            }
+            bool ok = i == 1 && btn == MouseButton.Left
+                ? Win32.PostMessageW(h, Win32.WM_LBUTTONDBLCLK, wdown, lparam) && Win32.PostMessageW(h, up, 0, lparam)
+                : Win32.PostMessageW(h, down, wdown, lparam) && Win32.PostMessageW(h, up, 0, lparam);
+            if (!ok) return PostBlocked();
             if (i + 1 < count) Thread.Sleep(40);
         }
         return new ExecOutcome(true, "pid-events");
@@ -297,15 +295,18 @@ public sealed class InputExecutor
         return WindowList.IsOwnedBy(top, target) ? top : IntPtr.Zero;
     }
 
-    private static void PostKey(IntPtr hwnd, ushort vk)
+    private static bool PostKey(IntPtr hwnd, ushort vk)
     {
         uint scan = Win32.MapVirtualKeyW(vk, Win32.MAPVK_VK_TO_VSC);
         nint ext = ExtendedVks.Contains(vk) ? (1 << 24) : 0;
         nint downLp = 1 | ((nint)(scan & 0xFF) << 16) | ext;
         nint upLp = downLp | (1 << 30) | (unchecked((nint)0x80000000u));
-        Win32.PostMessageW(hwnd, Win32.WM_KEYDOWN, vk, downLp);
-        Win32.PostMessageW(hwnd, Win32.WM_KEYUP, vk, upLp);
+        return Win32.PostMessageW(hwnd, Win32.WM_KEYDOWN, vk, downLp)
+            && Win32.PostMessageW(hwnd, Win32.WM_KEYUP, vk, upLp);
     }
+
+    private static ExecOutcome PostBlocked() =>
+        new(false, "noop", "Input was blocked by Windows (target window may be elevated/Administrator or closed).");
 
     private ExecOutcome ExecuteDrive(
         ParsedCommand cmd,
