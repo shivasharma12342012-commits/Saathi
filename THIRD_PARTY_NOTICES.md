@@ -23,3 +23,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Bibata Modern Classic Cursor Theme (GPL-3.0)
+
+Bundled PNG cursor frames in `desktop-windows/Assets/Cursors/` are converted from
+**Bibata Modern Classic** (v2.0.6) by Abdulkaiz Khatri (`https://www.bibata.live`,
+`https://github.com/ful1e5/Bibata_Cursor`), distributed under the GNU General
+Public License v3.0 (GPL-3.0).

@@ -73,6 +73,15 @@ _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
+_MOVE_MOUSE_CENTER = re.compile(r"^move\s+(?:the\s+|my\s+)?(?:mouse|cursor|pointer)\s+to\s+(?:the\s+)?(?:center|centre|middle)$", re.I)
+_MOVE_MOUSE_DIR = re.compile(
+    r"^move\s+(?:the\s+|my\s+)?(?:mouse|cursor|pointer)\s+(left|right|up|down)(?:\s+(?:by\s+)?(\d{1,4})(?:\s*(?:px|pixels?))?)?$",
+    re.I,
+)
+_MOVE_MOUSE_XY = re.compile(
+    r"^move\s+(?:the\s+|my\s+)?(?:mouse|cursor|pointer)\s+(?:to\s+)?(\d{1,5})[\s,]+(\d{1,5})$",
+    re.I,
+)
 # Common app shortcuts, English and Spanish, by exact phrasing only: anything
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
 # Each is one key chord, so nothing is typed and no text field is involved.
@@ -416,6 +425,18 @@ def match(
             return Intent("click", button="right")
         return Intent("click")
 
+    if _MOVE_MOUSE_CENTER.match(low):
+        return Intent("move", text="center")
+    if m := _MOVE_MOUSE_DIR.match(low):
+        dist = int(m.group(2)) if m.group(2) else 180
+        dist = max(20, min(dist, 2000))
+        d = m.group(1).lower()
+        dx = -dist if d == "left" else dist if d == "right" else 0
+        dy = -dist if d == "up" else dist if d == "down" else 0
+        return Intent("move", dx=dx, dy=dy)
+    if m := _MOVE_MOUSE_XY.match(low):
+        return Intent("move", dx=int(m.group(1)), dy=int(m.group(2)), text="abs")
+
     m = _REPEAT.match(low)
     if m and last_scroll is not None and now is not None:
         t, dx, dy = last_scroll
@@ -471,6 +492,16 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         if intent.count == 2:
             return [f"double {x} {y}"]
         return [f"click {x} {y}" + (" right" if intent.button == "right" else "")]
+    if k == "move":
+        if intent.text == "center":
+            return [f"move {width // 2} {height // 2}"]
+        if intent.text == "abs":
+            tx = max(0, min(width - 1, intent.dx))
+            ty = max(0, min(height - 1, intent.dy))
+            return [f"move {tx} {ty}"]
+        tx = max(0, min(width - 1, x + intent.dx))
+        ty = max(0, min(height - 1, y + intent.dy))
+        return [f"move {tx} {ty}"]
     raise InstantError(f"unknown instant command {k!r}")
 
 

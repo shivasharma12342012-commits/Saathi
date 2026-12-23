@@ -21,6 +21,8 @@ public sealed class SessionConfig
     public int MaxFrameWidth { get; set; } = 1920;
     public bool BlankFrames { get; set; } = false;
     public bool SpeakLive { get; set; } = false;
+    public bool SmoothCursor { get; set; } = true;
+    public CursorSpeed CursorSpeed { get; set; } = CursorSpeed.Normal;
     public bool IsPrivate => CaptureMode.GuardsFrames(TargetApp);
 }
 
@@ -75,6 +77,7 @@ public sealed class ClientSession : IDisposable
     public event Action<DrawSpec, Rect?, string?>? OnDrawCommand;
     public event Action? OnClearDraw;
     public event Action<double, double, string>? OnPointAt;
+    public event Action<CursorVisualEvent>? OnCursorVisual;
     public event Action<string>? OnLog;
 
     private double NowTs => _clock.Elapsed.TotalSeconds;
@@ -83,8 +86,21 @@ public sealed class ClientSession : IDisposable
     public ClientSession(SessionConfig config, Func<long>? userInputCount = null)
     {
         Config = config;
-        _executor = new InputExecutor(_ax);
+        _executor = new InputExecutor(_ax)
+        {
+            SmoothCursor = config.SmoothCursor,
+            CursorSpeed = config.CursorSpeed
+        };
+        _executor.OnCursorVisual += ev => OnCursorVisual?.Invoke(ev);
         _userInputCount = userInputCount ?? (() => 0);
+    }
+
+    public void UpdateCursorOptions(bool smoothCursor, CursorSpeed speed)
+    {
+        Config.SmoothCursor = smoothCursor;
+        Config.CursorSpeed = speed;
+        _executor.SmoothCursor = smoothCursor;
+        _executor.CursorSpeed = speed;
     }
 
     public void SetSpeaker(ISpeechEngine? speaker)

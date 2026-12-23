@@ -27,6 +27,11 @@ public partial class SettingsWindow : Window
     {
         ModeCombo.ItemsSource = new[] { "Dry-run", "Background", "Drive", "Guide" };
         ModeCombo.SelectedIndex = (int)_state.Mode;
+        CursorSkinCombo.ItemsSource = new[] { "Bibata Modern Classic", "Saathi Mark" };
+        CursorSkinCombo.SelectedIndex = _state.CursorSkin == CursorSkinKind.SaathiMark ? 1 : 0;
+        CursorSpeedCombo.ItemsSource = new[] { "Slow", "Normal", "Fast" };
+        CursorSpeedCombo.SelectedIndex = (int)_state.CursorSpeed;
+        SmoothCursorCheck.IsChecked = _state.SmoothCursor;
         ShowBuddyCheck.IsChecked = _state.ShowBuddy;
         FollowCursorCheck.IsChecked = _state.FollowCursor;
         DrawingOnCheck.IsChecked = _state.DrawingOn;
@@ -137,9 +142,22 @@ public partial class SettingsWindow : Window
         _state.Mode = (InputMode)ModeCombo.SelectedIndex;
     }
 
+    private void OnCursorSkinChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || CursorSkinCombo.SelectedIndex < 0) return;
+        _state.CursorSkin = CursorSkinCombo.SelectedIndex == 1 ? CursorSkinKind.SaathiMark : CursorSkinKind.Bibata;
+    }
+
+    private void OnCursorSpeedChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || CursorSpeedCombo.SelectedIndex < 0) return;
+        _state.CursorSpeed = (CursorSpeed)CursorSpeedCombo.SelectedIndex;
+    }
+
     private void OnGeneralChanged(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
+        _state.SmoothCursor = SmoothCursorCheck.IsChecked == true;
         _state.ShowBuddy = ShowBuddyCheck.IsChecked == true;
         _state.FollowCursor = FollowCursorCheck.IsChecked == true;
         _state.DrawingOn = DrawingOnCheck.IsChecked == true;

@@ -28,4 +28,8 @@
     <Using Include="System.Drawing" Alias="Drawing" />
     <Using Include="System.Windows.Forms" Alias="WinForms" />
   </ItemGroup>
+  <ItemGroup>
+    <Resource Include="Assets\Cursors\*.png" />
+    <Resource Include="Assets\Cursors\hotspots.json" />
+  </ItemGroup>
 </Project>

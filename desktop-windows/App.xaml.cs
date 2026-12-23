@@ -77,6 +77,7 @@ public partial class App : System.Windows.Application
         _state.InkRequested = ink => Dispatcher.BeginInvoke(() => _overlay.ShowLegacyInk(ink));
         _state.ClearDrawRequested = () => Dispatcher.BeginInvoke(() => _overlay.ClearDrawings());
         _state.PointRequested = (x, y, label) => Dispatcher.BeginInvoke(() => _overlay.FlyTo(x, y, label));
+        _state.CursorVisualRequested = ev => Dispatcher.BeginInvoke(() => _overlay.ApplyCursorVisual(ev));
         _state.ConfirmRequested = (req, secs) => Dispatcher.BeginInvoke(() => _confirm.Prompt(req, secs));
         _state.ConfirmDismissed = () => Dispatcher.BeginInvoke(() => _confirm.Dismiss());
         _state.TogglePopoverRequested = () => Dispatcher.BeginInvoke(() => _popover.ToggleNearTray());
@@ -278,6 +279,16 @@ public partial class App : System.Windows.Application
             Assert(!scrubbedGroq.Contains("gsk_1234567890abcdef123456"), "Redaction strips gsk_ secrets");
             var mark = AppTheme.CreateSaathiMarkGeometry(24);
             Assert(mark != null && !mark.Bounds.IsEmpty, "Saathi concentric mark geometry valid");
+            Assert(CursorSkins.HasBibataAssets && CursorSkins.WorkFrameCount >= 4, $"Bibata Modern Classic assets loaded (workFrames={CursorSkins.WorkFrameCount})");
+            var hot = CursorSkins.GetHotspot(CursorRole.Pointer);
+            Assert(hot.Hx > 0 && hot.Hx < 0.5 && hot.Hy >= 0 && hot.Hy < 0.5, $"Bibata pointer hotspot valid ({hot.Hx:F3}, {hot.Hy:F3})");
+            var smooth = InputExecutor.ComputeSmoothPath(0, 0, 400, 300, 12);
+            Assert(smooth.Count == 12 && smooth[^1] == (400, 300), "Smooth cursor path eases to exact endpoint");
+            var evAscii = InputExecutor.BuildKeyEventsForRune(new System.Text.Rune('A'));
+            var evHindi = InputExecutor.BuildKeyEventsForRune(new System.Text.Rune('न'));
+            var evEmoji = InputExecutor.BuildKeyEventsForRune(new System.Text.Rune("😀"[0] == '\uD83D' ? 0x1F600 : 'A'));
+            var evNewline = InputExecutor.BuildKeyEventsForRune(new System.Text.Rune('\n'));
+            Assert(evAscii.Count == 2 && evHindi.Count == 2 && evEmoji.Count == 4 && evNewline.Count == 2, "Unicode + surrogate-pair + newline key events valid");
 
             // 4. Disclosure & Onboarding gates
             var consent = new Disclosure.Consent();

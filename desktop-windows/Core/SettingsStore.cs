@@ -19,6 +19,8 @@ public sealed class AppSettingsData
     public bool DrawingOn { get; set; } = true;
     public bool DrawingsVisible { get; set; } = true;
     public string CursorSpeed { get; set; } = "normal";
+    public string CursorSkin { get; set; } = "bibata";
+    public bool SmoothCursor { get; set; } = true;
     public bool Onboarded { get; set; } = false;
     public string CaptureMode { get; set; } = "screen";
     public string PrivateApp { get; set; } = "";

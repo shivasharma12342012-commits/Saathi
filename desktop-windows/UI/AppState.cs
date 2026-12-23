@@ -42,6 +42,7 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     public Action<InkDraw>? InkRequested { get; set; }
     public Action? ClearDrawRequested { get; set; }
     public Action<double, double, string>? PointRequested { get; set; }
+    public Action<CursorVisualEvent>? CursorVisualRequested { get; set; }
     public Action<ConfirmRequest, double>? ConfirmRequested { get; set; }
     public Action? ConfirmDismissed { get; set; }
     public Action? ShowDisclosureRequested { get; set; }
@@ -249,7 +250,40 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
             "fast" => CursorSpeed.Fast,
             _ => CursorSpeed.Normal
         };
-        set { _settings.CursorSpeed = value.ToString().ToLowerInvariant(); Save(); Notify(); PushOverlay(); }
+        set
+        {
+            _settings.CursorSpeed = value.ToString().ToLowerInvariant();
+            _session?.UpdateCursorOptions(SmoothCursor, value);
+            Save();
+            Notify();
+            PushOverlay();
+        }
+    }
+
+    public CursorSkinKind CursorSkin
+    {
+        get => CursorSkinKindExt.Parse(_settings.CursorSkin);
+        set
+        {
+            if (CursorSkin == value) return;
+            _settings.CursorSkin = value.ToWire();
+            Save();
+            Notify();
+            PushOverlay();
+        }
+    }
+
+    public bool SmoothCursor
+    {
+        get => _settings.SmoothCursor;
+        set
+        {
+            if (_settings.SmoothCursor == value) return;
+            _settings.SmoothCursor = value;
+            _session?.UpdateCursorOptions(value, CursorSpeed);
+            Save();
+            Notify();
+        }
     }
 
     public bool Onboarded
@@ -801,7 +835,9 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
                 DrawingsVisible = DrawingsVisible,
                 MaxFrameWidth = EffectiveMaxFrameWidth,
                 BlankFrames = allowFirstLook || Isolated,
-                SpeakLive = VoiceOn
+                SpeakLive = VoiceOn,
+                SmoothCursor = SmoothCursor,
+                CursorSpeed = CursorSpeed
             };
 
             var session = new ClientSession(cfg, () => Monitor.UserInputCount);
@@ -951,6 +987,7 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
 
         s.OnClearDraw += () => Dispatch(() => ClearDrawRequested?.Invoke());
         s.OnPointAt += (x, y, label) => Dispatch(() => PointRequested?.Invoke(x, y, label));
+        s.OnCursorVisual += ev => Dispatch(() => CursorVisualRequested?.Invoke(ev));
         s.OnLiveState += ls => Dispatch(() => { Live = ls.On; LiveDetail = ls.Error ?? ls.Provider; });
         s.OnLiveTranscript += lt => Dispatch(() => { if (lt.Role == "agent" && !string.IsNullOrEmpty(lt.Text)) Answer = lt.Text; });
     }
@@ -1165,7 +1202,7 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     private void PushOverlay()
     {
         OverlayUpdated?.Invoke(new OverlayStateUpdate(
-            ShowBuddy, FollowCursor, DrawingOn, DrawingsVisible, CursorSpeed, DisplayLabel, MicLevel));
+            ShowBuddy, FollowCursor, DrawingOn, DrawingsVisible, CursorSpeed, DisplayLabel, MicLevel, CursorSkin));
     }
 
     private static string DescribeStep(string line, ExecOutcome o)
@@ -1195,4 +1232,5 @@ public sealed record OverlayStateUpdate(
     bool DrawingsVisible,
     CursorSpeed Speed,
     BuddyState State,
-    double MicLevel);
+    double MicLevel,
+    CursorSkinKind CursorSkin = CursorSkinKind.Bibata);

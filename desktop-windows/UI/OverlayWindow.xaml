@@ -6,6 +6,16 @@
         Focusable="False" IsHitTestVisible="False" ResizeMode="NoResize">
     <Canvas x:Name="RootCanvas" Background="Transparent" IsHitTestVisible="False">
         <Canvas x:Name="DrawCanvas" Background="Transparent" IsHitTestVisible="False"/>
+        <Ellipse x:Name="RippleRing" Width="48" Height="48" Stroke="#E06D3B" StrokeThickness="2.2" Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"/>
+        <Grid x:Name="BibataCursorContainer" Width="34" Height="34" Visibility="Collapsed" IsHitTestVisible="False">
+            <Ellipse x:Name="BibataMicRing" Width="40" Height="40" Margin="-3" Stroke="#99E06D3B" StrokeThickness="1.8" Visibility="Collapsed"/>
+            <Image x:Name="BibataCursorImage" Width="34" Height="34" Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality">
+                <Image.Effect>
+                    <DropShadowEffect BlurRadius="6" ShadowDepth="1.5" Opacity="0.38" Color="#000000"/>
+                </Image.Effect>
+            </Image>
+        </Grid>
         <Grid x:Name="BuddyContainer" Width="28" Height="28" Visibility="Collapsed" IsHitTestVisible="False">
             <Ellipse x:Name="MicRingOuter" Width="36" Height="36" Margin="-4" Stroke="#66E06D3B" StrokeThickness="1.5" Visibility="Collapsed"/>
             <Ellipse x:Name="MicRingInner" Width="30" Height="30" Margin="-1" Stroke="#AAE06D3B" StrokeThickness="1.5" Visibility="Collapsed"/>

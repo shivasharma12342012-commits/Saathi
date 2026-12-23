@@ -66,7 +66,12 @@
                 <StackPanel x:Name="PaneGeneral">
                     <TextBlock Text="Input mode" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,6"/>
                     <ComboBox x:Name="ModeCombo" Width="220" HorizontalAlignment="Left" Margin="0,0,0,14" SelectionChanged="OnModeChanged"/>
-                    <CheckBox x:Name="ShowBuddyCheck" Content="Show the on-screen buddy" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnGeneralChanged"/>
+                    <TextBlock Text="Cursor skin" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,6"/>
+                    <ComboBox x:Name="CursorSkinCombo" Width="240" HorizontalAlignment="Left" Margin="0,0,0,12" SelectionChanged="OnCursorSkinChanged"/>
+                    <TextBlock Text="Cursor &amp; typing speed" FontWeight="SemiBold" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,6"/>
+                    <ComboBox x:Name="CursorSpeedCombo" Width="180" HorizontalAlignment="Left" Margin="0,0,0,12" SelectionChanged="OnCursorSpeedChanged"/>
+                    <CheckBox x:Name="SmoothCursorCheck" Content="Smooth mouse gliding and live typing feedback" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnGeneralChanged"/>
+                    <CheckBox x:Name="ShowBuddyCheck" Content="Show the on-screen cursor companion" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnGeneralChanged"/>
                     <CheckBox x:Name="FollowCursorCheck" Content="Follow my cursor when idle" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnGeneralChanged"/>
                     <CheckBox x:Name="DrawingOnCheck" Content="Let Saathi draw on my screen" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,8" Click="OnGeneralChanged"/>
                     <CheckBox x:Name="DrawingsVisibleCheck" Content="Let the model see its drawings (full screen only)" Foreground="{DynamicResource ThemeInk}" Margin="0,0,0,14" Click="OnGeneralChanged"/>

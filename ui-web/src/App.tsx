@@ -79,6 +79,8 @@ const NAV_GROUPS: {label: string; items: {id: Section; label: string; icon: Reac
 
 const QUICK_TASKS = [
   {label: 'Open Chrome', text: 'open Chrome'},
+  {label: 'Open Notepad', text: 'open Notepad'},
+  {label: 'Move mouse to center', text: 'move mouse to center'},
   {label: 'Snap left', text: 'snap left'},
   {label: 'Open VS Code', text: 'open VS Code'},
   {label: 'Explain this screen', text: 'explain what is on my screen right now'},
@@ -937,10 +939,42 @@ export default function App() {
                   value={state.driveConsent}
                   onChange={(v) => update({driveConsent: v})}
                 />
+                <Selector
+                  label="Cursor skin"
+                  options={[
+                    {value: 'bibata', label: 'Bibata Modern Classic', description: 'Crisp rounded cursor skin with live click ripples and spinner'},
+                    {value: 'saathi', label: 'Saathi Mark', description: 'Minimal concentric-arcs companion badge'},
+                  ]}
+                  value={state.cursorSkin ?? 'bibata'}
+                  onChange={(v) => v && update({cursorSkin: v as 'bibata' | 'saathi'})}
+                  width={340}
+                />
+                <Selector
+                  label="Cursor & typing speed"
+                  options={[
+                    {value: 'slow', label: 'Slow (relaxed glide & typing)'},
+                    {value: 'normal', label: 'Normal (balanced)'},
+                    {value: 'fast', label: 'Fast (snappy)'},
+                  ]}
+                  value={state.cursorSpeed ?? 'normal'}
+                  onChange={(v) => v && update({cursorSpeed: v as 'slow' | 'normal' | 'fast'})}
+                  width={320}
+                />
                 <Switch
-                  label="Show on-screen companion"
+                  label="Smooth mouse gliding and live typing feedback"
+                  description="Animates the mouse cursor along eased curves and shows what is being typed"
+                  value={state.smoothCursor ?? true}
+                  onChange={(v) => update({smoothCursor: v})}
+                />
+                <Switch
+                  label="Show on-screen cursor companion"
                   value={state.showBuddy}
                   onChange={(v) => update({showBuddy: v})}
+                />
+                <Switch
+                  label="Follow my cursor when idle"
+                  value={state.followCursor ?? false}
+                  onChange={(v) => update({followCursor: v})}
                 />
                 <Switch
                   label="Allow guide drawings and callouts on screen"

@@ -35,10 +35,15 @@ public partial class OverlayWindow : Window
     private bool _drawingOn = true;
     private bool _drawingsVisible = true;
     private CursorSpeed _speed = CursorSpeed.Normal;
+    private CursorSkinKind _cursorSkin = CursorSkinKind.Bibata;
+    private CursorRole _activeRole = CursorRole.Pointer;
+    private CursorRole? _overrideRole;
+    private double _overrideRoleUntil;
     private BuddyState _buddyState = BuddyState.Idle;
     private double _micLevel;
     private string _customLabel = "";
     private IntPtr _hwnd;
+    private const double BibataRenderSize = 34.0;
 
     // Companion flight kinematics
     private double _curX = 320, _curY = 220;
@@ -47,6 +52,12 @@ public partial class OverlayWindow : Window
     private double _flightElapsed = 1, _flightDur = 0.5;
     private double _arcLift;
     private double _clock;
+    private int _lastWorkFrame = -1;
+
+    // Click ripple kinematics
+    private double _rippleElapsed = 1.0;
+    private const double RippleDuration = 0.36;
+    private double _rippleX, _rippleY;
 
     public OverlayWindow()
     {
@@ -79,6 +90,7 @@ public partial class OverlayWindow : Window
         _followCursor = u.FollowCursor;
         _drawingOn = u.DrawingOn;
         _speed = u.Speed;
+        _cursorSkin = u.CursorSkin;
         _buddyState = u.State;
         _micLevel = u.MicLevel;
 
@@ -98,7 +110,49 @@ public partial class OverlayWindow : Window
             BuddyState.Done => "ok",
             _ => ""
         };
+        if (_overrideRole == null || _clock >= _overrideRoleUntil)
+        {
+            _activeRole = u.State switch
+            {
+                BuddyState.Thinking or BuddyState.Working => CursorRole.Working,
+                BuddyState.Error => CursorRole.Unavailable,
+                BuddyState.Paused or BuddyState.Waiting => CursorRole.Help,
+                _ => CursorRole.Pointer
+            };
+        }
+        RefreshCursorImage(force: true);
         if (!_drawingOn) ClearDrawings();
+        UpdateVisibility();
+    }
+
+    public void ApplyCursorVisual(CursorVisualEvent ev)
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double lx = ev.ScreenX / Math.Max(0.5, dpi.DpiScaleX) - _originX;
+        double ly = ev.ScreenY / Math.Max(0.5, dpi.DpiScaleY) - _originY;
+        _curX = lx;
+        _curY = ly;
+        _startX = lx;
+        _startY = ly;
+        _targetX = lx;
+        _targetY = ly;
+        _flightElapsed = 1.0;
+
+        _overrideRole = ev.Role;
+        _overrideRoleUntil = _clock + 1.25;
+        _activeRole = ev.Role;
+        if (ev.Label != null)
+            _customLabel = ev.Label;
+        else if (ev.Role == CursorRole.Pointer)
+            _customLabel = "";
+
+        if (ev.Ripple)
+        {
+            _rippleX = lx;
+            _rippleY = ly;
+            _rippleElapsed = 0.0;
+        }
+        RefreshCursorImage(force: true);
         UpdateVisibility();
     }
 
@@ -108,15 +162,27 @@ public partial class OverlayWindow : Window
         var dpi = VisualTreeHelper.GetDpi(this);
         double lx = screenX / Math.Max(0.5, dpi.DpiScaleX) - _originX;
         double ly = screenY / Math.Max(0.5, dpi.DpiScaleY) - _originY;
+        FlyToLocal(lx, ly, label);
+    }
+
+    public void FlyToLocal(double lx, double ly, string label = "")
+    {
         double dist = Math.Sqrt(Math.Pow(lx - _curX, 2) + Math.Pow(ly - _curY, 2));
         _startX = _curX;
         _startY = _curY;
         _targetX = lx;
         _targetY = ly;
         _flightElapsed = 0;
-        _flightDur = Math.Clamp(dist / 900.0, 0.35, 1.0) / _speed.Factor();
-        _arcLift = Math.Min(dist * 0.22, 100);
-        if (!string.IsNullOrEmpty(label)) _customLabel = label;
+        _flightDur = Math.Clamp(dist / 950.0, 0.24, 0.78) / _speed.Factor();
+        _arcLift = Math.Min(dist * 0.16, 72);
+        if (!string.IsNullOrEmpty(label))
+        {
+            _customLabel = label;
+            _overrideRole = CursorRole.Help;
+            _overrideRoleUntil = _clock + 1.2;
+            _activeRole = CursorRole.Help;
+            RefreshCursorImage(force: true);
+        }
         UpdateVisibility();
     }
 
@@ -276,7 +342,11 @@ public partial class OverlayWindow : Window
             DrawCanvas.Children.Remove(oldest.Element);
             _drawn.Remove(oldest);
         }
-        FlyTo(r.Left + r.Width / 2 + _originX, r.Top + r.Height / 2 + _originY);
+        _overrideRole = CursorRole.Handwriting;
+        _overrideRoleUntil = _clock + 1.0;
+        _activeRole = CursorRole.Handwriting;
+        RefreshCursorImage(force: true);
+        FlyToLocal(r.Left + r.Width / 2, r.Top + r.Height / 2);
     }
 
     public void ShowLegacyInk(InkDraw ink)
@@ -348,7 +418,7 @@ public partial class OverlayWindow : Window
                 {
                     Width = 14, Height = 14, CornerRadius = new CornerRadius(7),
                     Background = AppTheme.Freeze(new(accent)), Margin = new Thickness(0, 0, 5, 0),
-                    Child = new TextBlock { Text = "F", Foreground = Brushes.White, FontSize = 9, FontWeight = FontWeights.Bold, HorizontalAlignment = System.Windows.HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+                    Child = new TextBlock { Text = "S", Foreground = Brushes.White, FontSize = 9, FontWeight = FontWeights.Bold, HorizontalAlignment = System.Windows.HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
                 },
                 new TextBlock { Text = text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = AppTheme.Freeze(new(Color.FromRgb(21, 23, 28))) }
             }
@@ -432,12 +502,38 @@ public partial class OverlayWindow : Window
             }
         }
 
-        if (_followCursor && _buddyState == BuddyState.Idle && _flightElapsed >= 1.0)
+        if (_overrideRole != null && _clock >= _overrideRoleUntil)
+        {
+            _overrideRole = null;
+            _activeRole = _buddyState switch
+            {
+                BuddyState.Thinking or BuddyState.Working => CursorRole.Working,
+                BuddyState.Error => CursorRole.Unavailable,
+                BuddyState.Paused or BuddyState.Waiting => CursorRole.Help,
+                _ => CursorRole.Pointer
+            };
+            RefreshCursorImage(force: true);
+        }
+
+        if (_activeRole == CursorRole.Working && _cursorSkin == CursorSkinKind.Bibata && CursorSkins.WorkFrameCount > 0)
+        {
+            int frameIdx = (int)(_clock * 12.0) % CursorSkins.WorkFrameCount;
+            if (frameIdx != _lastWorkFrame)
+            {
+                _lastWorkFrame = frameIdx;
+                RefreshCursorImage(force: false, workIdx: frameIdx);
+            }
+        }
+
+        if (_followCursor && _buddyState == BuddyState.Idle && _flightElapsed >= 1.0 && _overrideRole == null)
         {
             var (cx, cy) = ScreenCapture.CursorPosition();
             var dpi = VisualTreeHelper.GetDpi(this);
-            _curX = _curX + ((cx / Math.Max(0.5, dpi.DpiScaleX) - _originX + 24) - _curX) * 0.16;
-            _curY = _curY + ((cy / Math.Max(0.5, dpi.DpiScaleY) - _originY + 20) - _curY) * 0.16;
+            double tx = cx / Math.Max(0.5, dpi.DpiScaleX) - _originX;
+            double ty = cy / Math.Max(0.5, dpi.DpiScaleY) - _originY;
+            if (_cursorSkin == CursorSkinKind.SaathiMark) { tx += 24; ty += 20; }
+            _curX = _curX + (tx - _curX) * 0.24;
+            _curY = _curY + (ty - _curY) * 0.24;
         }
         else if (_flightElapsed < 1.0)
         {
@@ -447,30 +543,77 @@ public partial class OverlayWindow : Window
             _curY = _startY + (_targetY - _startY) * t - Math.Sin(t * Math.PI) * _arcLift;
         }
 
-        double breath = Math.Sin(_clock * 2 * Math.PI / 3.6) * 1.5;
-        Canvas.SetLeft(BuddyContainer, _curX - 3);
-        Canvas.SetTop(BuddyContainer, _curY - 3 + breath);
-        Canvas.SetLeft(LabelPill, _curX - 10);
-        Canvas.SetTop(LabelPill, _curY + 32);
+        bool useBibata = _cursorSkin == CursorSkinKind.Bibata && CursorSkins.HasBibataAssets;
+        double breath = (_buddyState == BuddyState.Idle && _overrideRole == null && !useBibata)
+            ? Math.Sin(_clock * 2 * Math.PI / 3.6) * 1.5
+            : 0.0;
+
+        if (useBibata)
+        {
+            var (hx, hy) = CursorSkins.GetHotspot(_activeRole);
+            Canvas.SetLeft(BibataCursorContainer, _curX - hx * BibataRenderSize);
+            Canvas.SetTop(BibataCursorContainer, _curY - hy * BibataRenderSize + breath);
+            Canvas.SetLeft(LabelPill, _curX + 18);
+            Canvas.SetTop(LabelPill, _curY + 26);
+        }
+        else
+        {
+            Canvas.SetLeft(BuddyContainer, _curX - 14);
+            Canvas.SetTop(BuddyContainer, _curY - 14 + breath);
+            Canvas.SetLeft(LabelPill, _curX - 10);
+            Canvas.SetTop(LabelPill, _curY + 24);
+        }
+
+        if (_rippleElapsed < RippleDuration)
+        {
+            _rippleElapsed = Math.Min(RippleDuration, _rippleElapsed + 0.016);
+            double rt = _rippleElapsed / RippleDuration;
+            double ease = 1.0 - Math.Pow(1.0 - rt, 3.0);
+            double sz = 10.0 + ease * 42.0;
+            RippleRing.Width = sz;
+            RippleRing.Height = sz;
+            RippleRing.Opacity = Math.Max(0.0, (1.0 - rt) * 0.85);
+            Canvas.SetLeft(RippleRing, _rippleX - sz / 2.0);
+            Canvas.SetTop(RippleRing, _rippleY - sz / 2.0);
+            RippleRing.Visibility = Visibility.Visible;
+        }
+        else if (RippleRing.Visibility != Visibility.Collapsed)
+        {
+            RippleRing.Visibility = Visibility.Collapsed;
+        }
 
         bool listening = _buddyState == BuddyState.Listening;
-        MicRingInner.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
-        MicRingOuter.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
+        MicRingInner.Visibility = listening && !useBibata ? Visibility.Visible : Visibility.Collapsed;
+        MicRingOuter.Visibility = listening && !useBibata ? Visibility.Visible : Visibility.Collapsed;
+        BibataMicRing.Visibility = listening && useBibata ? Visibility.Visible : Visibility.Collapsed;
         if (listening)
         {
             double s1 = 1.0 + _micLevel * 0.9;
             MicRingInner.RenderTransform = new ScaleTransform(s1, s1, 14, 14);
             double s2 = 1.2 + _micLevel * 1.2;
             MicRingOuter.RenderTransform = new ScaleTransform(s2, s2, 17, 17);
+            double sb = 0.85 + _micLevel * 0.95;
+            BibataMicRing.RenderTransform = new ScaleTransform(sb, sb, 20, 20);
         }
+    }
+
+    private void RefreshCursorImage(bool force, int workIdx = 0)
+    {
+        if (_cursorSkin != CursorSkinKind.Bibata) return;
+        var frame = CursorSkins.GetFrame(_activeRole, workIdx);
+        if (frame != null && (force || BibataCursorImage.Source != frame.Image))
+            BibataCursorImage.Source = frame.Image;
     }
 
     private void UpdateVisibility()
     {
-        bool active = _buddyState != BuddyState.Idle || _flightElapsed < 1.0;
-        BuddyContainer.Visibility = _showBuddy && (active || _followCursor) ? Visibility.Visible : Visibility.Collapsed;
+        bool active = _buddyState != BuddyState.Idle || _flightElapsed < 1.0 || _overrideRole != null;
+        bool visible = _showBuddy && (active || _followCursor);
+        bool useBibata = _cursorSkin == CursorSkinKind.Bibata && CursorSkins.HasBibataAssets;
+        BibataCursorContainer.Visibility = visible && useBibata ? Visibility.Visible : Visibility.Collapsed;
+        BuddyContainer.Visibility = visible && !useBibata ? Visibility.Visible : Visibility.Collapsed;
         var pillText = !string.IsNullOrEmpty(_customLabel) ? _customLabel : _buddyState.Word();
-        if (_showBuddy && !string.IsNullOrEmpty(pillText) && _buddyState != BuddyState.Idle)
+        if (_showBuddy && !string.IsNullOrEmpty(pillText) && (_buddyState != BuddyState.Idle || !string.IsNullOrEmpty(_customLabel)))
         {
             PillText.Text = pillText;
             LabelPill.Visibility = Visibility.Visible;
@@ -478,7 +621,7 @@ public partial class OverlayWindow : Window
         else
         {
             LabelPill.Visibility = Visibility.Collapsed;
-            if (_buddyState == BuddyState.Idle) _customLabel = "";
+            if (_buddyState == BuddyState.Idle && _overrideRole == null) _customLabel = "";
         }
     }
 }

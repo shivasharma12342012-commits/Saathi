@@ -58,6 +58,10 @@ export interface HostState {
   memoryEnabled: boolean;
   appNotesEnabled: boolean;
   showBuddy: boolean;
+  followCursor?: boolean;
+  cursorSkin?: 'bibata' | 'saathi';
+  cursorSpeed?: 'slow' | 'normal' | 'fast';
+  smoothCursor?: boolean;
   drawingOn: boolean;
   micAvailable: boolean;
   savedKeys: Record<string, boolean>;
@@ -186,6 +190,10 @@ export const DEFAULT_STATE: HostState = {
   memoryEnabled: true,
   appNotesEnabled: true,
   showBuddy: true,
+  followCursor: false,
+  cursorSkin: 'bibata',
+  cursorSpeed: 'normal',
+  smoothCursor: true,
   drawingOn: true,
   micAvailable: false,
   savedKeys: {},

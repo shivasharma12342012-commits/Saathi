@@ -259,6 +259,10 @@ public sealed class ControlCenterServer : IDisposable
             memoryEnabled = _state.MemoryEnabled,
             appNotesEnabled = _state.AppNotesEnabled,
             showBuddy = _state.ShowBuddy,
+            followCursor = _state.FollowCursor,
+            cursorSkin = _state.CursorSkin.ToWire(),
+            cursorSpeed = _state.CursorSpeed.ToString().ToLowerInvariant(),
+            smoothCursor = _state.SmoothCursor,
             drawingOn = _state.DrawingOn,
             micAvailable = AudioRecorder.ListInputs().Count > 0,
             savedKeys = saved,
@@ -379,6 +383,18 @@ public sealed class ControlCenterServer : IDisposable
                     if (root.TryGetProperty("confirmRisky", out var cr) && cr.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.ConfirmRisky = cr.GetBoolean();
                     if (root.TryGetProperty("driveConsent", out var dc) && dc.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.DriveConsent = dc.GetBoolean();
                     if (root.TryGetProperty("showBuddy", out var sb) && sb.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.ShowBuddy = sb.GetBoolean();
+                    if (root.TryGetProperty("followCursor", out var fc) && fc.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.FollowCursor = fc.GetBoolean();
+                    if (root.TryGetProperty("cursorSkin", out var cs) && cs.ValueKind == JsonValueKind.String) _state.CursorSkin = CursorSkinKindExt.Parse(cs.GetString());
+                    if (root.TryGetProperty("smoothCursor", out var sc) && sc.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.SmoothCursor = sc.GetBoolean();
+                    if (root.TryGetProperty("cursorSpeed", out var csp) && csp.ValueKind == JsonValueKind.String)
+                    {
+                        _state.CursorSpeed = (csp.GetString() ?? "").ToLowerInvariant() switch
+                        {
+                            "slow" => CursorSpeed.Slow,
+                            "fast" => CursorSpeed.Fast,
+                            _ => CursorSpeed.Normal
+                        };
+                    }
                     if (root.TryGetProperty("drawingOn", out var dw) && dw.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.DrawingOn = dw.GetBoolean();
                     if (root.TryGetProperty("memoryEnabled", out var me) && me.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.MemoryEnabled = me.GetBoolean();
                     if (root.TryGetProperty("appNotesEnabled", out var an) && an.ValueKind is JsonValueKind.True or JsonValueKind.False) _state.AppNotesEnabled = an.GetBoolean();

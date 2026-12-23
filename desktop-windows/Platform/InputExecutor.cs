@@ -7,14 +7,15 @@ using Saathi.Windows.Core;
 namespace Saathi.Windows.Platform;
 
 public sealed record ExecOutcome(bool Ok, string Via, string? Error = null, List<string>? Planned = null);
+public sealed record CursorVisualEvent(double ScreenX, double ScreenY, CursorRole Role, string? Label = null, bool Ripple = false);
 
 /// <summary>
 /// Executes Saathi commands across all 4 modes:
 /// - DryRun: plans without posting anything.
 /// - Guide: allows only explain/point/draw/wait/done/say/note/task.
 /// - Background: UIA patterns + PostMessageW to bound target only (never moves cursor).
-/// - Drive: tagged SendInput (OUR_TAG) with 15ms per-char pacing, modifier guard,
-///   private-mode target enforcement, and held-key tracking + release.
+/// - Drive: tagged SendInput (OUR_TAG) with smooth eased cursor glides, Unicode/surrogate-pair
+///   typing pacing, modifier guard, private-mode target enforcement, and held-key release.
 /// </summary>
 public sealed class InputExecutor
 {
@@ -25,6 +26,10 @@ public sealed class InputExecutor
     private readonly UiAutomationBackend _ax;
     private static readonly uint SelfPid = Win32.GetCurrentProcessId();
     private static List<(string Name, string Path)>? _startMenuCache;
+
+    public Action<CursorVisualEvent>? OnCursorVisual { get; set; }
+    public bool SmoothCursor { get; set; } = true;
+    public CursorSpeed CursorSpeed { get; set; } = CursorSpeed.Normal;
 
     public InputExecutor(UiAutomationBackend ax)
     {
@@ -352,43 +357,58 @@ public sealed class InputExecutor
                 var mp = ToScreen(m.X, m.Y, region, frameW, frameH);
                 if (target != null && !IsPointOnTarget(mp.X, mp.Y, target))
                     return new ExecOutcome(false, "noop", "off_target_window");
-                return SendInputs([MoveInput(mp.X, mp.Y)]) ? new ExecOutcome(true, "hid-events") : SendBlocked();
+                return SmoothMoveTo(mp, CursorRole.Pointer, null, shouldAbort, userInputCount, ct)
+                    ? new ExecOutcome(true, "hid-events")
+                    : new ExecOutcome(false, "noop", ct.IsCancellationRequested || shouldAbort() ? "interrupted" : SendBlocked().Error);
 
             case ClickCmd c:
-                return SendClick(ToScreen(c.X, c.Y, region, frameW, frameH), c.Button, c.Count, target);
+                return SendClick(ToScreen(c.X, c.Y, region, frameW, frameH), c.Button, c.Count, target, shouldAbort, userInputCount, ct);
 
             case DoubleCmd d:
-                return SendClick(ToScreen(d.X, d.Y, region, frameW, frameH), MouseButton.Left, 2, target);
+                return SendClick(ToScreen(d.X, d.Y, region, frameW, frameH), MouseButton.Left, 2, target, shouldAbort, userInputCount, ct);
 
             case DragCmd dr:
                 var p1 = ToScreen(dr.X1, dr.Y1, region, frameW, frameH);
                 var p2 = ToScreen(dr.X2, dr.Y2, region, frameW, frameH);
                 if (target != null && (!IsPointOnTarget(p1.X, p1.Y, target) || !IsPointOnTarget(p2.X, p2.Y, target)))
                     return new ExecOutcome(false, "noop", "off_target_window");
-                if (!SendInputs([MoveInput(p1.X, p1.Y), MouseInput(Win32.MOUSEEVENTF_LEFTDOWN)])) return SendBlocked();
+                if (!SmoothMoveTo(p1, CursorRole.Move, "Dragging", shouldAbort, userInputCount, ct))
+                    return SendBlocked();
+                if (!SendInputs([MouseInput(Win32.MOUSEEVENTF_LEFTDOWN)])) return SendBlocked();
                 _heldMouseButton = "left";
-                int steps = 12;
-                for (int i = 1; i <= steps; i++)
+                EmitVisual(p1.X, p1.Y, CursorRole.Grabbing, "Dragging");
+                double dragDist = Math.Sqrt(Math.Pow(p2.X - p1.X, 2) + Math.Pow(p2.Y - p1.Y, 2));
+                int steps = Math.Clamp((int)Math.Ceiling(dragDist / 28.0 / CursorSpeed.Factor()), 12, 30);
+                var dragPts = ComputeSmoothPath(p1.X, p1.Y, p2.X, p2.Y, steps, arcScale: 0.0);
+                long dragStartUsers = userInputCount();
+                int dragSleepMs = Math.Clamp((int)Math.Round(9.0 / CursorSpeed.Factor()), 4, 16);
+                foreach (var pt in dragPts)
                 {
-                    if (ct.IsCancellationRequested || shouldAbort()) { ReleaseAll(); return new ExecOutcome(false, "noop", "interrupted"); }
-                    int ix = p1.X + (p2.X - p1.X) * i / steps;
-                    int iy = p1.Y + (p2.Y - p1.Y) * i / steps;
-                    SendInputs([MoveInput(ix, iy)]);
-                    Thread.Sleep(12);
+                    if (ct.IsCancellationRequested || shouldAbort() || userInputCount() != dragStartUsers)
+                    {
+                        ReleaseAll();
+                        return new ExecOutcome(false, "noop", "interrupted");
+                    }
+                    SendInputs([MoveInput(pt.X, pt.Y)]);
+                    EmitVisual(pt.X, pt.Y, CursorRole.Grabbing, "Dragging");
+                    Thread.Sleep(dragSleepMs);
                 }
                 SendInputs([MouseInput(Win32.MOUSEEVENTF_LEFTUP)]);
                 _heldMouseButton = null;
+                EmitVisual(p2.X, p2.Y, CursorRole.Pointer);
                 return new ExecOutcome(true, "hid-events");
 
             case ScrollCmd sc:
                 var sp = ToScreen(sc.X, sc.Y, region, frameW, frameH);
                 if (target != null && !IsPointOnTarget(sp.X, sp.Y, target))
                     return new ExecOutcome(false, "noop", "off_target_window");
-                var inputs = new List<Win32.INPUT> { MoveInput(sp.X, sp.Y) };
+                if (!SmoothMoveTo(sp, CursorRole.Move, "Scrolling", shouldAbort, userInputCount, ct))
+                    return new ExecOutcome(false, "noop", ct.IsCancellationRequested || shouldAbort() ? "interrupted" : SendBlocked().Error);
+                var inputs = new List<Win32.INPUT>();
                 // Protocol DY is pixels (>0 = down). Windows MOUSEEVENTF_WHEEL is negative for down, ~120 per notch.
                 if (sc.Dy != 0) inputs.Add(MouseInput(Win32.MOUSEEVENTF_WHEEL, unchecked((uint)(-Math.Clamp(sc.Dy, -3600, 3600)))));
                 if (sc.Dx != 0) inputs.Add(MouseInput(Win32.MOUSEEVENTF_HWHEEL, unchecked((uint)Math.Clamp(sc.Dx, -3600, 3600))));
-                return SendInputs(inputs) ? new ExecOutcome(true, "hid-events") : SendBlocked();
+                return inputs.Count == 0 || SendInputs(inputs) ? new ExecOutcome(true, "hid-events") : SendBlocked();
 
             case PressCmd p:
                 if (target != null && !WindowList.IsOwnedBy(Win32.GetForegroundWindow(), target))
@@ -440,6 +460,100 @@ public sealed class InputExecutor
         }
     }
 
+    private int EffectiveTypeGapMs => CursorSpeed switch
+    {
+        CursorSpeed.Slow => 26,
+        CursorSpeed.Fast => 6,
+        _ => 14
+    };
+
+    public static List<Win32.INPUT> BuildKeyEventsForRune(System.Text.Rune rune)
+    {
+        int val = rune.Value;
+        if (val is '\n' or '\r')
+            return [VkInput(0x0D, false), VkInput(0x0D, true)];
+        if (val == '\t')
+            return [VkInput(0x09, false), VkInput(0x09, true)];
+        var s = rune.ToString();
+        if (s.Length == 1)
+            return [UnicodeInput(s[0], up: false), UnicodeInput(s[0], up: true)];
+        // Surrogate pair (emoji / supplementary Unicode plane): keep down/up paired cleanly.
+        var list = new List<Win32.INPUT>(s.Length * 2);
+        foreach (char ch in s) list.Add(UnicodeInput(ch, up: false));
+        foreach (char ch in s) list.Add(UnicodeInput(ch, up: true));
+        return list;
+    }
+
+    public static List<(int X, int Y)> ComputeSmoothPath(double x0, double y0, double x1, double y1, int steps, double arcScale = 0.06)
+    {
+        var pts = new List<(int, int)>(Math.Max(1, steps));
+        int count = Math.Max(1, steps);
+        double dx = x1 - x0;
+        double dy = y1 - y0;
+        double dist = Math.Sqrt(dx * dx + dy * dy);
+        double arc = dist > 140 ? Math.Min(dist * arcScale, 36.0) : 0.0;
+        double nx = dist > 1e-6 ? -dy / dist : 0.0;
+        double ny = dist > 1e-6 ? dx / dist : 0.0;
+
+        for (int i = 1; i <= count; i++)
+        {
+            double rawT = (double)i / count;
+            // Smooth ease-in-out cubic
+            double t = rawT < 0.5
+                ? 4.0 * rawT * rawT * rawT
+                : 1.0 - Math.Pow(-2.0 * rawT + 2.0, 3.0) / 2.0;
+            double lift = Math.Sin(rawT * Math.PI) * arc;
+            int px = i == count ? (int)Math.Round(x1) : (int)Math.Round(x0 + dx * t + nx * lift);
+            int py = i == count ? (int)Math.Round(y1) : (int)Math.Round(y0 + dy * t + ny * lift);
+            pts.Add((px, py));
+        }
+        return pts;
+    }
+
+    private void EmitVisual(double screenX, double screenY, CursorRole role, string? label = null, bool ripple = false)
+    {
+        try { OnCursorVisual?.Invoke(new CursorVisualEvent(screenX, screenY, role, label, ripple)); }
+        catch { }
+    }
+
+    private bool SmoothMoveTo(
+        (int X, int Y) dest,
+        CursorRole role,
+        string? label,
+        Func<bool>? shouldAbort,
+        Func<long>? userInputCount,
+        CancellationToken ct)
+    {
+        if (!SmoothCursor)
+        {
+            EmitVisual(dest.X, dest.Y, role, label);
+            return SendInputs([MoveInput(dest.X, dest.Y)]);
+        }
+
+        var (sx, sy) = ScreenCapture.CursorPosition();
+        double dist = Math.Sqrt(Math.Pow(dest.X - sx, 2) + Math.Pow(dest.Y - sy, 2));
+        if (dist < 10.0)
+        {
+            EmitVisual(dest.X, dest.Y, role, label);
+            return SendInputs([MoveInput(dest.X, dest.Y)]);
+        }
+
+        int steps = Math.Clamp((int)Math.Ceiling(dist / 42.0 / CursorSpeed.Factor()), 6, 26);
+        int sleepMs = Math.Clamp((int)Math.Round(7.0 / CursorSpeed.Factor()), 3, 14);
+        long startUsers = userInputCount?.Invoke() ?? 0;
+        var path = ComputeSmoothPath(sx, sy, dest.X, dest.Y, steps);
+        foreach (var pt in path)
+        {
+            if (ct.IsCancellationRequested || shouldAbort?.Invoke() == true || (userInputCount != null && userInputCount() != startUsers))
+                return false;
+            if (!SendInputs([MoveInput(pt.X, pt.Y)]))
+                return false;
+            EmitVisual(pt.X, pt.Y, role, label);
+            Thread.Sleep(sleepMs);
+        }
+        return true;
+    }
+
     private ExecOutcome DriveType(string raw, TargetBinding? target, Func<bool> shouldAbort, Func<long> userInputCount, CancellationToken ct)
     {
         var text = raw.Replace("\r\n", "\n");
@@ -448,13 +562,20 @@ public sealed class InputExecutor
         if (target != null && !WindowList.IsOwnedBy(Win32.GetForegroundWindow(), target))
             return new ExecOutcome(false, "noop", "off_target_window");
 
+        var (cx, cy) = ScreenCapture.CursorPosition();
+        var preview = text.Replace('\n', ' ').Trim();
+        if (preview.Length > 26) preview = preview[..26] + "…";
+        var label = preview.Length > 0 ? $"Typing: {preview}" : "Typing";
+        EmitVisual(cx, cy, CursorRole.Text, label);
+
+        int gap = EffectiveTypeGapMs;
         long startUserCount = userInputCount();
         int idx = 0;
-        foreach (var ch in text)
+        foreach (var rune in text.EnumerateRunes())
         {
             if (idx > 0)
             {
-                Thread.Sleep(TypeGapMs);
+                Thread.Sleep(gap);
                 if (ct.IsCancellationRequested || shouldAbort() || userInputCount() != startUserCount)
                 {
                     ReleaseAll();
@@ -472,15 +593,7 @@ public sealed class InputExecutor
                 }
             }
 
-            List<Win32.INPUT> recs = ch switch
-            {
-                '\n' or '\r' => [VkInput(0x0D, false), VkInput(0x0D, true)],
-                '\t' => [VkInput(0x09, false), VkInput(0x09, true)],
-                _ => [
-                    UnicodeInput(ch, up: false),
-                    UnicodeInput(ch, up: true)
-                ]
-            };
+            var recs = BuildKeyEventsForRune(rune);
             if (!SendInputs(recs))
             {
                 ReleaseAll();
@@ -488,13 +601,23 @@ public sealed class InputExecutor
             }
             idx++;
         }
+        EmitVisual(cx, cy, CursorRole.Pointer);
         return new ExecOutcome(true, "hid-events");
     }
 
-    private ExecOutcome SendClick((int X, int Y) p, MouseButton btn, int count, TargetBinding? target)
+    private ExecOutcome SendClick(
+        (int X, int Y) p,
+        MouseButton btn,
+        int count,
+        TargetBinding? target,
+        Func<bool>? shouldAbort = null,
+        Func<long>? userInputCount = null,
+        CancellationToken ct = default)
     {
         if (target != null && !IsPointOnTarget(p.X, p.Y, target))
             return new ExecOutcome(false, "noop", "off_target_window");
+        if (!SmoothMoveTo(p, CursorRole.Link, null, shouldAbort, userInputCount, ct))
+            return new ExecOutcome(false, "noop", ct.IsCancellationRequested || shouldAbort?.Invoke() == true ? "interrupted" : SendBlocked().Error);
         var (down, up) = btn switch
         {
             MouseButton.Right => (Win32.MOUSEEVENTF_RIGHTDOWN, Win32.MOUSEEVENTF_RIGHTUP),
@@ -503,7 +626,11 @@ public sealed class InputExecutor
         };
         for (int i = 0; i < count; i++)
         {
-            if (!SendInputs([MoveInput(p.X, p.Y), MouseInput(down), MouseInput(up)]))
+            EmitVisual(p.X, p.Y, CursorRole.Link, ripple: true);
+            if (!SendInputs([MouseInput(down)]))
+                return SendBlocked();
+            Thread.Sleep(18);
+            if (!SendInputs([MouseInput(up)]))
                 return SendBlocked();
             if (i + 1 < count) Thread.Sleep(45);
         }
